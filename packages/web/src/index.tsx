@@ -11,8 +11,11 @@ import { getRouterBasePath } from './utils/paths';
 import { initPwaInstall } from './hooks/use-pwa-install';
 
 import './styles/main.css';
-import './sentry';
+import { initializeAuth, isAuthCallback } from './auth/keycloak';
 import './i18n';
+
+if (isAuthCallback()) await initializeAuth();
+void import('./sentry');
 
 initPwaInstall();
 

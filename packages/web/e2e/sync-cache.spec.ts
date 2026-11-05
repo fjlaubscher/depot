@@ -27,6 +27,16 @@ test('sync navigation bypasses the app shell and private responses stay uncached
         .map((entry) => entry.url);
     });
   expect(await privateEntries()).toEqual([]);
+  await page.goto('/auth/callback#code=uncorrelated&state=invalid');
+  await expect(page).toHaveURL(/\/settings$/);
+  expect(
+    await page.evaluate(async () => {
+      const entries = (
+        await Promise.all((await caches.keys()).map(async (key) => (await caches.open(key)).keys()))
+      ).flat();
+      return entries.some((entry) => /[?#].*(code|state|access_token|id_token)=/.test(entry.url));
+    })
+  ).toBe(false);
   await page.goto('/factions');
   await context.setOffline(true);
   expect((await page.reload())?.ok()).toBe(true);

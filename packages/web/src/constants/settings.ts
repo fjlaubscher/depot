@@ -1,6 +1,7 @@
 import type { depot } from '@depot/core';
 
 export const DEFAULT_SETTINGS: Required<depot.Settings> = {
+  syncEnabled: false,
   showForgeWorld: false,
   showLegends: false,
   showUnaligned: false,

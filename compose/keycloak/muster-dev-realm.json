@@ -1,6 +1,7 @@
 {
   "realm": "muster-dev",
   "enabled": true,
+  "rememberMe": true,
   "sslRequired": "none",
   "defaultSignatureAlgorithm": "RS256",
   "clientScopes": [
@@ -44,9 +45,15 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
-      "redirectUris": ["http://localhost:8788/auth/callback"],
+      "redirectUris": [
+        "http://localhost:8788/auth/callback",
+        "http://localhost:8788/silent-check-sso.html"
+      ],
       "webOrigins": ["http://localhost:8788"],
-      "attributes": { "pkce.code.challenge.method": "S256" },
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8788/settings"
+      },
       "defaultClientScopes": ["muster-api"]
     },
     {

@@ -8,7 +8,10 @@ import Settings from './index';
 import { useFactionsContext } from '@/contexts/factions/context';
 import { initialFactionsState } from '@/contexts/factions/reducer';
 import { useSettingsContext } from '@/contexts/settings/context';
+import * as auth from '@/auth/keycloak';
 import ToastContainer from '@/components/ui/toast-container';
+
+vi.mock('@/auth/keycloak', { spy: true });
 
 vi.mock('@/contexts/factions/context', { spy: true });
 vi.mock('@/contexts/settings/context', { spy: true });
@@ -222,4 +225,61 @@ describe('Settings translations', () => {
       )
     ).toBeInTheDocument();
   });
+});
+
+describe('Settings authentication', () => {
+  afterEach(() => vi.restoreAllMocks());
+  it.each(['en', 'fr'])(
+    'shows accessible session controls and all states in %s',
+    async (language) => {
+      await i18n.changeLanguage(language);
+      let state: auth.AuthState = {
+        status: 'unconfigured',
+        enabled: false,
+        identity: null,
+        error: null
+      };
+      vi.spyOn(auth, 'getAuthState').mockImplementation(() => state);
+      for (const command of ['connect', 'disable', 'disconnect'] as const)
+        vi.spyOn(auth, command).mockResolvedValue(undefined);
+      vi.spyOn(auth, 'initializeAuth').mockResolvedValue(undefined);
+      const view = render(<Settings />, { wrapper: TestWrapper });
+      const label = language === 'fr' ? 'Se connecter' : 'Connect';
+      expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument();
+      for (const status of ['disabled', 'connecting', 'connected', 'required', 'error'] as const) {
+        state = { ...state, status, enabled: status === 'connected' || status === 'required' };
+        view.rerender(<Settings />);
+        expect(screen.getByTestId('sync-status')).toHaveAttribute('role', 'status');
+        if (status === 'connecting')
+          expect(screen.getByRole('button', { name: label })).toBeDisabled();
+        if (status === 'connected') {
+          expect(
+            screen.getByText(
+              language === 'fr'
+                ? "Connecté. Le transfert de données n'est pas encore disponible."
+                : 'Connected. Data transfer is not available yet.'
+            )
+          ).toBeInTheDocument();
+          for (const [name, command] of [
+            [language === 'fr' ? 'Désactiver' : 'Disable', 'disable'],
+            [language === 'fr' ? 'Se déconnecter' : 'Disconnect', 'disconnect']
+          ] as const) {
+            const button = screen.getByRole('button', { name });
+            button.focus();
+            expect(button).toHaveFocus();
+            fireEvent.click(button);
+            expect(auth[command]).toHaveBeenCalledOnce();
+          }
+        } else if (status !== 'connecting') {
+          fireEvent.click(screen.getByRole('button', { name: label }));
+        }
+      }
+      expect(auth.connect).toHaveBeenCalledTimes(3);
+      state = { ...state, status: 'disabled', error: 'logout' };
+      view.rerender(<Settings />);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        language === 'fr' ? 'fournisseur' : 'provider'
+      );
+    }
+  );
 });

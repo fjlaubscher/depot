@@ -1,0 +1,277 @@
+import type Keycloak from 'keycloak-js';
+import type { SyncIdentity } from '@depot/core';
+import { offlineStorage } from '@/data/offline-storage';
+import { buildAbsoluteUrl } from '@/utils/paths';
+
+export type AuthStatus =
+  'unconfigured' | 'disabled' | 'connecting' | 'connected' | 'required' | 'error';
+export type AuthState = {
+  status: AuthStatus;
+  enabled: boolean;
+  identity: SyncIdentity | null;
+  error: 'login' | 'identity' | 'storage' | 'logout' | null;
+};
+const configuration = (() => {
+  const {
+    VITE_KEYCLOAK_URL: url,
+    VITE_KEYCLOAK_REALM: realm,
+    VITE_KEYCLOAK_CLIENT_ID: clientId
+  } = import.meta.env;
+  try {
+    const parsed = new URL(url ?? '');
+    if (
+      !realm?.trim() ||
+      !clientId?.trim() ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      !(parsed.protocol === 'https:' || url === 'http://localhost:8080')
+    )
+      return null;
+    return { url: parsed.href.replace(/\/$/, ''), realm, clientId };
+  } catch {
+    return null;
+  }
+})();
+let state: AuthState = {
+  status: configuration ? 'disabled' : 'unconfigured',
+  enabled: false,
+  identity: null,
+  error: null
+};
+const listeners = new Set<() => void>();
+export const getAuthState = () => state;
+export const subscribeAuth = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+const publish = (next: Partial<AuthState>) => {
+  state = { ...state, ...next };
+  listeners.forEach((listener) => listener());
+};
+export const isAuthCallback = () =>
+  location.pathname === new URL(buildAbsoluteUrl('/auth/callback')).pathname;
+let sdk: Keycloak | undefined;
+let sdkInitialization: Promise<boolean> | undefined;
+let initialization: Promise<void> | undefined;
+let connection: Promise<void> | undefined;
+let generation = 0;
+let request: AbortController | undefined;
+
+const bounded = async <T>(operation: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Authentication timeout')), 5000);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+const current = (id: number, client = sdk) => {
+  if (id === generation) return true;
+  client?.clearToken();
+  return false;
+};
+const fail = (id: number, error: AuthState['error'], client = sdk) => {
+  if (!current(id, client)) return;
+  ++generation;
+  request?.abort();
+  sdk?.clearToken();
+  publish({ status: state.enabled ? 'required' : 'error', identity: null, error });
+};
+async function initializeSdk(silent: boolean, id: number) {
+  sdkInitialization ??= (async () => {
+    const { default: Keycloak } = await import('keycloak-js');
+    if (!current(id)) return false;
+    const client = new Keycloak(configuration!);
+    sdk = client;
+    client.onTokenExpired = () => {
+      if (sdk !== client || state.status !== 'connected') return;
+      const active = generation;
+      void bounded(
+        client.updateToken(30).then((result) => {
+          current(active, client);
+          return result;
+        })
+      ).then(
+        () => {
+          current(active, client);
+        },
+        () => fail(active, 'login', client)
+      );
+    };
+    const authenticated = await client.init({
+      flow: 'standard',
+      pkceMethod: 'S256',
+      responseMode: 'fragment',
+      checkLoginIframe: false,
+      silentCheckSsoFallback: false,
+      messageReceiveTimeout: 5000,
+      ...(silent
+        ? {
+            onLoad: 'check-sso',
+            silentCheckSsoRedirectUri: buildAbsoluteUrl('/silent-check-sso.html')
+          }
+        : {})
+    });
+    return current(id, client) && authenticated;
+  })();
+  const pending = sdkInitialization;
+  try {
+    return await bounded(pending);
+  } catch (error) {
+    if (sdkInitialization === pending) sdkInitialization = undefined;
+    throw error;
+  }
+}
+async function validateIdentity(id: number) {
+  const client = sdk!;
+  try {
+    await bounded(
+      client.updateToken(30).then((result) => {
+        current(id, client);
+        return result;
+      })
+    );
+    if (!current(id)) return;
+    if (!sdk!.token) throw new Error('No access token');
+    const controller = new AbortController();
+    request = controller;
+    const value: unknown = await bounded(
+      (async () => {
+        const response = await fetch('/api/sync/me', {
+          cache: 'no-store',
+          credentials: 'omit',
+          signal: controller.signal,
+          headers: { Authorization: `Bearer ${sdk!.token}` }
+        });
+        if (!response.ok) throw new Error('Identity rejected');
+        return response.json();
+      })()
+    ).finally(() => {
+      controller.abort();
+      if (request === controller) request = undefined;
+    });
+    if (!current(id)) return;
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !('accountId' in value) ||
+      typeof value.accountId !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(value.accountId)
+    )
+      throw new Error('Invalid identity');
+    try {
+      await offlineStorage.setSyncEnabled(true);
+    } catch {
+      fail(id, 'storage');
+      return;
+    }
+    if (current(id))
+      publish({
+        status: 'connected',
+        enabled: true,
+        identity: { accountId: value.accountId },
+        error: null
+      });
+  } catch {
+    fail(id, 'identity');
+  }
+}
+export function initializeAuth(): Promise<void> {
+  initialization ??= (async () => {
+    const callback = isAuthCallback();
+    const id = generation;
+    try {
+      if (!configuration) return;
+      const settings = await offlineStorage.getSettings();
+      if (!current(id)) return;
+      publish({ enabled: settings?.syncEnabled === true });
+      if (!callback && !state.enabled) return;
+      if (
+        !callback &&
+        (!navigator.onLine ||
+          [location.search, location.hash.slice(1)].some((params) =>
+            ['state', 'code', 'error', 'access_token', 'id_token'].some((key) =>
+              new URLSearchParams(params).has(key)
+            )
+          ))
+      ) {
+        publish({ status: 'required' });
+        return;
+      }
+      publish({ status: 'connecting' });
+      if (await initializeSdk(!callback, id)) await validateIdentity(id);
+      else fail(id, 'login');
+    } catch {
+      fail(id, 'login');
+    } finally {
+      if (callback) history.replaceState(history.state, '', buildAbsoluteUrl('/settings'));
+    }
+  })();
+  return initialization;
+}
+export function connect(): Promise<void> {
+  if (!configuration) return Promise.resolve();
+  connection ??= (async () => {
+    const id = generation;
+    await initializeAuth();
+    if (!current(id) || state.status === 'connected') return;
+    publish({ status: 'connecting', error: null });
+    try {
+      await initializeSdk(false, id);
+      if (!current(id)) return;
+      if (sdk?.authenticated || sdk?.token) await validateIdentity(id);
+      else await sdk!.login({ redirectUri: buildAbsoluteUrl('/auth/callback') });
+    } catch {
+      fail(id, 'login');
+    }
+  })().finally(() => {
+    connection = undefined;
+  });
+  return connection;
+}
+async function stop(logout: boolean) {
+  ++generation;
+  request?.abort();
+  publish({
+    status: configuration ? 'disabled' : 'unconfigured',
+    enabled: false,
+    identity: null,
+    error: null
+  });
+  let logoutUrl: string | undefined;
+  try {
+    if (logout && sdk)
+      logoutUrl = sdk.createLogoutUrl({ redirectUri: buildAbsoluteUrl('/settings') });
+  } catch {
+    publish({ error: 'logout' });
+  }
+  if (logout) sdk?.clearToken();
+  try {
+    await offlineStorage.setSyncEnabled(false);
+  } catch {
+    publish({ error: 'storage' });
+    return;
+  }
+  if (logoutUrl) {
+    if (!navigator.onLine) {
+      publish({ error: 'logout' });
+      return;
+    }
+    try {
+      location.assign(logoutUrl);
+    } catch {
+      publish({ error: 'logout' });
+    }
+  }
+}
+export const disable = () => stop(false);
+export const disconnect = () => stop(true);

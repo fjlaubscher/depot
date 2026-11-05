@@ -51,5 +51,24 @@
     "label": "Storage used",
     "used": "{{usage}} MB used",
     "quota": "{{usage}} MB used of {{quota}} MB available"
+  },
+  "sync": {
+    "title": "Account connection",
+    "local": "Your data stays on this device. Local use remains available.",
+    "unconfigured": "Account connection is not configured.",
+    "disabled": "Account connection is disabled.",
+    "connecting": "Connecting…",
+    "connected": "Connected. Data transfer is not available yet.",
+    "required": "Connection required.",
+    "error": "Connection failed. You can try again.",
+    "connect": "Connect",
+    "disable": "Disable",
+    "disconnect": "Disconnect",
+    "errors": {
+      "login": "Unable to connect. Please try again.",
+      "identity": "Your identity could not be verified. Please reconnect.",
+      "storage": "Unable to save your choice. No connection was confirmed.",
+      "logout": "Disconnected locally. The provider session may still be open."
+    }
   }
 }

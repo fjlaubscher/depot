@@ -287,7 +287,34 @@ class OfflineStorage {
 
   async setSettings(settings: depot.Settings): Promise<void> {
     const store = await this.store(STORES.SETTINGS, 'readwrite');
-    await req(store.put(mergeSettingsWithDefaults(settings), KEYS.SETTINGS));
+    const current = (await req(store.get(KEYS.SETTINGS))) as depot.Settings | undefined;
+    await req(
+      store.put(
+        mergeSettingsWithDefaults({
+          ...settings,
+          syncEnabled: current?.syncEnabled ?? false
+        }),
+        KEYS.SETTINGS
+      )
+    );
+  }
+
+  async setSyncEnabled(enabled: boolean): Promise<void> {
+    const db = await this.getDB();
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction([STORES.SETTINGS], 'readwrite');
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = transaction.onabort = () =>
+        reject(transaction.error ?? new Error('Settings transaction aborted'));
+      const store = transaction.objectStore(STORES.SETTINGS);
+      const read = store.get(KEYS.SETTINGS);
+      read.onsuccess = () => {
+        store.put(
+          mergeSettingsWithDefaults({ ...read.result, syncEnabled: enabled }),
+          KEYS.SETTINGS
+        );
+      };
+    });
   }
 
   async getDataVersion(): Promise<string | null> {

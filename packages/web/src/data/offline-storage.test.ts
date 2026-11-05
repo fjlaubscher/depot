@@ -22,7 +22,9 @@ const mockDatabase = {
 const mockTransaction = {
   objectStore: vi.fn(),
   onerror: null,
-  oncomplete: null
+  oncomplete: null as any,
+  onabort: null as any,
+  error: null as any
 };
 
 const mockObjectStore = {
@@ -443,8 +445,64 @@ describe('OfflineStorage', () => {
     });
   });
 
+  describe('sync preference transactions', () => {
+    let read: typeof mockRequest;
+    let write: typeof mockRequest;
+    beforeEach(() => {
+      read = { ...mockRequest, result: { theme: 'dark', syncEnabled: true } };
+      write = { ...mockRequest };
+      mockObjectStore.get.mockReturnValue(read);
+      mockObjectStore.put.mockReturnValue(write);
+    });
+    it('preserves existing settings and waits for transaction commit', async () => {
+      let settled = false;
+      const pending = offlineStorage.setSyncEnabled(false).then(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+      read.onsuccess();
+      await Promise.resolve();
+      expect(mockObjectStore.put).toHaveBeenLastCalledWith(
+        expect.objectContaining({ theme: 'dark', syncEnabled: false }),
+        'settings'
+      );
+      write.onsuccess?.();
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      mockTransaction.oncomplete();
+      await pending;
+      expect(settled).toBe(true);
+    });
+    it('rejects on abort after put success', async () => {
+      const pending = offlineStorage.setSyncEnabled(true);
+      const rejected = expect(pending).rejects.toBeDefined();
+      await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+      read.onsuccess();
+      write.onsuccess?.();
+      mockTransaction.onabort();
+      await rejected;
+    });
+    it('ordinary settings update preserves current syncEnabled', async () => {
+      const pending = offlineStorage.setSettings({ theme: 'light', syncEnabled: false });
+      await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+      read.onsuccess();
+      await Promise.resolve();
+      expect(mockObjectStore.put).toHaveBeenLastCalledWith(
+        expect.objectContaining({ theme: 'light', syncEnabled: true }),
+        'settings'
+      );
+      write.onsuccess?.();
+      await pending;
+    });
+  });
+
   describe('setSettings', () => {
     it('should store settings in IndexedDB', async () => {
+      mockObjectStore.get.mockImplementation(() => {
+        const request = { ...mockRequest };
+        setTimeout(() => request.onsuccess?.(), 0);
+        return request;
+      });
       mockObjectStore.put.mockImplementation(() => {
         const request = { ...mockRequest };
         setTimeout(() => {

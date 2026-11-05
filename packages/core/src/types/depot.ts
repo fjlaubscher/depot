@@ -199,6 +199,7 @@ export interface Index {
 export type Theme = 'system' | 'light' | 'dark';
 
 export interface Settings {
+  syncEnabled?: boolean;
   showForgeWorld?: boolean;
   showLegends?: boolean;
   showUnaligned?: boolean;

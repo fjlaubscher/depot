@@ -51,5 +51,24 @@
     "label": "Stockage utilisé",
     "used": "{{usage}} Mo utilisés",
     "quota": "{{usage}} Mo utilisés sur {{quota}} Mo disponibles"
+  },
+  "sync": {
+    "title": "Connexion au compte",
+    "local": "Vos données restent sur cet appareil. L’usage local reste disponible.",
+    "unconfigured": "La connexion au compte n’est pas configurée.",
+    "disabled": "La connexion au compte est désactivée.",
+    "connecting": "Connexion en cours…",
+    "connected": "Connecté. Le transfert de données n'est pas encore disponible.",
+    "required": "Connexion nécessaire.",
+    "error": "La connexion a échoué. Vous pouvez réessayer.",
+    "connect": "Se connecter",
+    "disable": "Désactiver",
+    "disconnect": "Se déconnecter",
+    "errors": {
+      "login": "Impossible de se connecter. Veuillez réessayer.",
+      "identity": "Votre identité n’a pas pu être vérifiée. Veuillez vous reconnecter.",
+      "storage": "Impossible d’enregistrer votre choix. Aucune connexion n’a été confirmée.",
+      "logout": "Déconnexion locale effectuée. La session du fournisseur peut rester ouverte."
+    }
   }
 }

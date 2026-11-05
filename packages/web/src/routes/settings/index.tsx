@@ -13,6 +13,7 @@ import StorageUsage from './_components/storage-usage';
 import ThemePicker from './_components/theme-picker';
 
 // Hooks and Context
+import { useAuthContext } from '@/contexts/auth/context';
 import { useSettingsContext } from '@/contexts/settings/context';
 import { useFactionsContext } from '@/contexts/factions/context';
 import { useToast } from '@/contexts/toast/context';
@@ -21,6 +22,7 @@ import { shouldShowInstallAffordance } from '@/lib/pwa-install';
 
 const Settings = () => {
   const { t } = useTranslation(['settings', 'common']);
+  const auth = useAuthContext();
   const { showToast } = useToast();
   const { settings, updateSettings } = useSettingsContext();
   const { offlineFactions, clearOfflineData, loading } = useFactionsContext();
@@ -144,6 +146,44 @@ const Settings = () => {
             enabled={settings.showFluff ?? true}
             onChange={(value) => handleSettingsChange('showFluff', value)}
           />
+        </section>
+
+        <section className="flex flex-col gap-2" aria-label={t('sync.title')}>
+          <SectionHeader title={t('sync.title')} />
+          <div className="surface-card flex flex-col gap-2 p-4">
+            <p role="status" data-testid="sync-status" className="text-sm text-body">
+              {t(`sync.${auth.status}`)}
+            </p>
+            <p className="text-sm text-subtle">{t('sync.local')}</p>
+            {auth.error && (
+              <p role="alert" className="text-sm text-body">
+                {t(`sync.errors.${auth.error}`)}
+              </p>
+            )}
+            {auth.status !== 'unconfigured' && (
+              <div className="flex flex-wrap gap-2">
+                {auth.status !== 'connected' && (
+                  <Button
+                    size="sm"
+                    disabled={auth.status === 'connecting'}
+                    onClick={() => void auth.connect()}
+                  >
+                    {t('sync.connect')}
+                  </Button>
+                )}
+                {(auth.enabled || auth.status === 'connecting') && (
+                  <Button size="sm" variant="secondary" onClick={() => void auth.disable()}>
+                    {t('sync.disable')}
+                  </Button>
+                )}
+                {(auth.enabled || auth.status === 'connecting') && (
+                  <Button size="sm" variant="secondary" onClick={() => void auth.disconnect()}>
+                    {t('sync.disconnect')}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
         </section>
 
         <section className="flex flex-col gap-2">

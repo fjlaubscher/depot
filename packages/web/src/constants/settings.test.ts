@@ -33,3 +33,8 @@ describe('mergeSettingsWithDefaults', () => {
     }
   );
 });
+
+it('defaults sync off and preserves an explicit activation', () => {
+  expect(mergeSettingsWithDefaults({ theme: 'dark' }).syncEnabled).toBe(false);
+  expect(mergeSettingsWithDefaults({ syncEnabled: true }).syncEnabled).toBe(true);
+});

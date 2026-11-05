@@ -22,6 +22,7 @@
     "@depot/core": "workspace:*",
     "@sentry/react": "^10.69.0",
     "i18next": "^26.5.3",
+    "keycloak-js": "26.2.5",
     "lucide-react": "^1.28.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
