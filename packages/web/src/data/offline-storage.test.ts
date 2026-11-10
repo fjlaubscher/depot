@@ -449,7 +449,10 @@ describe('OfflineStorage', () => {
     let read: typeof mockRequest;
     let write: typeof mockRequest;
     beforeEach(() => {
-      read = { ...mockRequest, result: { theme: 'dark', syncEnabled: true } };
+      read = {
+        ...mockRequest,
+        result: { theme: 'dark', syncEnabled: true, syncProvider: 'google' }
+      };
       write = { ...mockRequest };
       mockObjectStore.get.mockReturnValue(read);
       mockObjectStore.put.mockReturnValue(write);
@@ -463,7 +466,7 @@ describe('OfflineStorage', () => {
       read.onsuccess();
       await Promise.resolve();
       expect(mockObjectStore.put).toHaveBeenLastCalledWith(
-        expect.objectContaining({ theme: 'dark', syncEnabled: false }),
+        expect.objectContaining({ theme: 'dark', syncEnabled: false, syncProvider: 'google' }),
         'settings'
       );
       write.onsuccess?.();
@@ -472,6 +475,18 @@ describe('OfflineStorage', () => {
       mockTransaction.oncomplete();
       await pending;
       expect(settled).toBe(true);
+    });
+    it('commits activation and its provider together', async () => {
+      read.result = { theme: 'dark', syncEnabled: false, syncProvider: 'keycloak' };
+      const pending = offlineStorage.setSyncEnabled(true, 'google');
+      await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+      read.onsuccess();
+      expect(mockObjectStore.put).toHaveBeenLastCalledWith(
+        expect.objectContaining({ syncEnabled: true, syncProvider: 'google' }),
+        'settings'
+      );
+      mockTransaction.oncomplete();
+      await pending;
     });
     it('rejects on abort after put success', async () => {
       const pending = offlineStorage.setSyncEnabled(true);
@@ -483,12 +498,16 @@ describe('OfflineStorage', () => {
       await rejected;
     });
     it('ordinary settings update preserves current syncEnabled', async () => {
-      const pending = offlineStorage.setSettings({ theme: 'light', syncEnabled: false });
+      const pending = offlineStorage.setSettings({
+        theme: 'light',
+        syncEnabled: false,
+        syncProvider: 'keycloak'
+      });
       await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
       read.onsuccess();
       await Promise.resolve();
       expect(mockObjectStore.put).toHaveBeenLastCalledWith(
-        expect.objectContaining({ theme: 'light', syncEnabled: true }),
+        expect.objectContaining({ theme: 'light', syncEnabled: true, syncProvider: 'google' }),
         'settings'
       );
       write.onsuccess?.();

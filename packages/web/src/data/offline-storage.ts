@@ -292,14 +292,15 @@ class OfflineStorage {
       store.put(
         mergeSettingsWithDefaults({
           ...settings,
-          syncEnabled: current?.syncEnabled ?? false
+          syncEnabled: current?.syncEnabled ?? false,
+          syncProvider: current?.syncProvider ?? 'keycloak'
         }),
         KEYS.SETTINGS
       )
     );
   }
 
-  async setSyncEnabled(enabled: boolean): Promise<void> {
+  async setSyncEnabled(enabled: boolean, provider?: depot.Settings['syncProvider']): Promise<void> {
     const db = await this.getDB();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction([STORES.SETTINGS], 'readwrite');
@@ -310,7 +311,11 @@ class OfflineStorage {
       const read = store.get(KEYS.SETTINGS);
       read.onsuccess = () => {
         store.put(
-          mergeSettingsWithDefaults({ ...read.result, syncEnabled: enabled }),
+          mergeSettingsWithDefaults({
+            ...read.result,
+            syncEnabled: enabled,
+            ...(provider ? { syncProvider: provider } : {})
+          }),
           KEYS.SETTINGS
         );
       };

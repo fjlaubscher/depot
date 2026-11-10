@@ -11,6 +11,8 @@ import DataVersion from '@/components/shared/data-version';
 import SettingToggleItem from './_components/setting-toggle-item';
 import StorageUsage from './_components/storage-usage';
 import ThemePicker from './_components/theme-picker';
+import GoogleSignIn from './_components/google-sign-in';
+import { authProvider } from '@/auth';
 
 // Hooks and Context
 import { useAuthContext } from '@/contexts/auth/context';
@@ -155,6 +157,12 @@ const Settings = () => {
               {t(`sync.${auth.status}`)}
             </p>
             <p className="text-sm text-subtle">{t('sync.local')}</p>
+            {authProvider === 'google' && auth.status === 'connecting' && (
+              <>
+                <p className="text-sm text-body">{t('sync.google')}</p>
+                <GoogleSignIn />
+              </>
+            )}
             {auth.error && (
               <p role="alert" className="text-sm text-body">
                 {t(`sync.errors.${auth.error}`)}

@@ -58,6 +58,7 @@
     "unconfigured": "La connexion au compte n’est pas configurée.",
     "disabled": "La connexion au compte est désactivée.",
     "connecting": "Connexion en cours…",
+    "google": "Confirmez la connexion avec Google si une confirmation vous est proposée.",
     "connected": "Connecté. Le transfert de données n'est pas encore disponible.",
     "required": "Connexion nécessaire.",
     "error": "La connexion a échoué. Vous pouvez réessayer.",

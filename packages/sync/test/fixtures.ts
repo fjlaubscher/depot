@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 export const config = {
+  provider: 'keycloak' as const,
   issuer: 'https://id.example/realm',
   audience: 'muster-sync',
   jwksUrl: 'https://id.example/keys'

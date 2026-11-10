@@ -2,11 +2,33 @@ import { expect, it } from 'vitest';
 import { onRequest } from '../../../functions/api/sync/[[path]].js';
 import { config, digest, network, token } from '../test/fixtures.js';
 
+it.each([undefined, '', 'other', 'Keycloak', ' keycloak '])(
+  'disables the API for provider %s without fetching keys',
+  async (provider) => {
+    const response = await onRequest({
+      request: new Request('https://app.example/api/sync/me', {
+        headers: { Authorization: `Bearer ${await token()}` }
+      }),
+      env: {
+        SYNC_AUTH_PROVIDER: provider,
+        SYNC_OIDC_ISSUER: config.issuer,
+        SYNC_OIDC_AUDIENCE: config.audience,
+        SYNC_OIDC_JWKS_URL: config.jwksUrl
+      }
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'unavailable' });
+    expect(network).not.toHaveBeenCalled();
+  }
+);
+
 it('rejects absent configuration and requires the literal local opt-in', async () => {
   const request = new Request('https://app.example/api/sync/me');
   for (const env of [
     {},
     {
+      SYNC_AUTH_PROVIDER: 'keycloak',
       SYNC_OIDC_ISSUER: 'http://localhost:8080/realms/muster-dev',
       SYNC_OIDC_AUDIENCE: 'muster-sync',
       SYNC_OIDC_JWKS_URL: 'http://localhost:8080/realms/muster-dev/protocol/openid-connect/certs',
@@ -19,8 +41,36 @@ it('rejects absent configuration and requires the literal local opt-in', async (
     expect(await response.json()).toEqual({ error: 'unavailable' });
   }
 });
+it('switches cached handlers between Google and Keycloak without sharing proofs', async () => {
+  const google = { SYNC_AUTH_PROVIDER: 'google', SYNC_GOOGLE_CLIENT_ID: 'google-web' };
+  const keycloak = {
+    SYNC_AUTH_PROVIDER: 'keycloak',
+    SYNC_OIDC_ISSUER: config.issuer,
+    SYNC_OIDC_AUDIENCE: config.audience,
+    SYNC_OIDC_JWKS_URL: config.jwksUrl
+  };
+  const proof = await token({ iss: 'accounts.google.com', aud: 'google-web', typ: undefined });
+  for (const [env, credential, status] of [
+    [google, proof, 200],
+    [keycloak, proof, 401],
+    [google, await token(), 401],
+    [{ ...google, SYNC_GOOGLE_CLIENT_ID: 'other' }, proof, 401],
+    [google, proof, 200]
+  ] as const) {
+    const response = await onRequest({
+      env,
+      request: new Request('https://app.example/api/sync/me', {
+        headers: { Authorization: `Bearer ${credential}` }
+      })
+    });
+    expect(response.status).toBe(status);
+    if (status === 200)
+      expect(await response.json()).toEqual({ accountId: digest('https://accounts.google.com') });
+  }
+});
 it('reuses one handler and replaces it when any configuration changes', async () => {
   const env = {
+    SYNC_AUTH_PROVIDER: 'keycloak',
     SYNC_OIDC_ISSUER: config.issuer,
     SYNC_OIDC_AUDIENCE: config.audience,
     SYNC_OIDC_JWKS_URL: config.jwksUrl

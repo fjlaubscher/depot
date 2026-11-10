@@ -29,6 +29,7 @@ const identity = { accountId: 'a'.repeat(64) };
 beforeEach(async () => {
   vi.resetModules();
   vi.resetAllMocks();
+  vi.stubEnv('VITE_SYNC_AUTH_PROVIDER', 'keycloak');
   vi.stubEnv('VITE_KEYCLOAK_URL', 'http://localhost:8080');
   vi.stubEnv('VITE_KEYCLOAK_REALM', 'muster-dev');
   vi.stubEnv('VITE_KEYCLOAK_CLIENT_ID', 'muster-web');
@@ -52,8 +53,29 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+it.each([undefined, '', 'other', 'Keycloak', ' keycloak '])(
+  'disables authentication for provider %s even after activation',
+  async (provider) => {
+    vi.stubEnv('VITE_SYNC_AUTH_PROVIDER', provider);
+    mocks.getSettings.mockResolvedValue({ syncEnabled: true });
+    vi.resetModules();
+    auth = await import('./keycloak');
+    await auth.initializeAuth();
+    await auth.connect();
+    expect(auth.getAuthState().status).toBe('unconfigured');
+    expect(mocks.construct).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  }
+);
 it('keeps guest startup free of SDK and network', async () => {
   await Promise.all([auth.initializeAuth(), auth.initializeAuth()]);
+  expect(auth.getAuthState()).toMatchObject({ status: 'disabled', enabled: false });
+  expect(mocks.construct).not.toHaveBeenCalled();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+it('does not resume a Google activation with Keycloak', async () => {
+  mocks.getSettings.mockResolvedValue({ syncEnabled: true, syncProvider: 'google' });
+  await auth.initializeAuth();
   expect(auth.getAuthState()).toMatchObject({ status: 'disabled', enabled: false });
   expect(mocks.construct).not.toHaveBeenCalled();
   expect(mocks.fetch).not.toHaveBeenCalled();
@@ -78,7 +100,7 @@ it('validates callback even before preference confirmation and waits for storage
     })
   );
   const pending = auth.initializeAuth();
-  await vi.waitFor(() => expect(mocks.setSyncEnabled).toHaveBeenCalledWith(true));
+  await vi.waitFor(() => expect(mocks.setSyncEnabled).toHaveBeenCalledWith(true, 'keycloak'));
   expect(auth.getAuthState().status).toBe('connecting');
   commit();
   await pending;

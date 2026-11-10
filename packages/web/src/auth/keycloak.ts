@@ -12,6 +12,7 @@ export type AuthState = {
   error: 'login' | 'identity' | 'storage' | 'logout' | null;
 };
 const configuration = (() => {
+  if (import.meta.env.VITE_SYNC_AUTH_PROVIDER !== 'keycloak') return null;
   const {
     VITE_KEYCLOAK_URL: url,
     VITE_KEYCLOAK_REALM: realm,
@@ -169,7 +170,7 @@ async function validateIdentity(id: number) {
     )
       throw new Error('Invalid identity');
     try {
-      await offlineStorage.setSyncEnabled(true);
+      await offlineStorage.setSyncEnabled(true, 'keycloak');
     } catch {
       fail(id, 'storage');
       return;
@@ -193,7 +194,10 @@ export function initializeAuth(): Promise<void> {
       if (!configuration) return;
       const settings = await offlineStorage.getSettings();
       if (!current(id)) return;
-      publish({ enabled: settings?.syncEnabled === true });
+      publish({
+        enabled:
+          settings?.syncEnabled === true && (settings.syncProvider ?? 'keycloak') === 'keycloak'
+      });
       if (!callback && !state.enabled) return;
       if (
         !callback &&

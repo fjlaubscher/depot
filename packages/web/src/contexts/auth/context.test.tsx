@@ -1,9 +1,9 @@
 import { StrictMode } from 'react';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import * as auth from '@/auth/keycloak';
+import * as auth from '@/auth';
 import { AuthProvider, useAuthContext } from './context';
-vi.mock('@/auth/keycloak', () => ({
+vi.mock('@/auth', () => ({
   getAuthState: vi
     .fn()
     .mockReturnValue({ status: 'disabled', identity: null, enabled: false, error: null }),

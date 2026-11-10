@@ -7,7 +7,7 @@ import {
   disable,
   disconnect,
   type AuthState
-} from '@/auth/keycloak';
+} from '@/auth';
 type AuthContextValue = AuthState & {
   connect: typeof connect;
   disable: typeof disable;

@@ -1,23 +1,32 @@
 import type { SyncIdentity } from '@depot/core';
 import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
 
-export type SyncConfig = {
-  issuer: string;
-  audience: string;
-  jwksUrl: string;
-  allowLocalHttp?: boolean;
-};
+export type SyncConfig =
+  | {
+      provider: 'keycloak';
+      issuer: string;
+      audience: string;
+      jwksUrl: string;
+      allowLocalHttp?: boolean;
+    }
+  | { provider: 'google'; clientId: string };
 
 export function createIdentityVerifier(config: SyncConfig) {
-  const issuer = new URL(config.issuer);
-  const jwks = new URL(config.jwksUrl);
+  const google = config.provider === 'google';
+  if (config.provider !== 'google' && config.provider !== 'keycloak')
+    throw new Error('Invalid sync provider');
+  const canonicalIssuer = google ? 'https://accounts.google.com' : config.issuer;
+  const audience = google ? config.clientId : config.audience;
+  const issuer = new URL(canonicalIssuer);
+  const jwks = new URL(google ? 'https://www.googleapis.com/oauth2/v3/certs' : config.jwksUrl);
   const localIssuer = 'http://localhost:8080/realms/muster-dev';
   const local =
+    !google &&
     config.allowLocalHttp === true &&
     config.issuer === localIssuer &&
     config.jwksUrl === `${localIssuer}/protocol/openid-connect/certs`;
   if (
-    !config.audience?.trim() ||
+    !audience?.trim() ||
     [issuer, jwks].some(
       (url) =>
         url.username ||
@@ -36,16 +45,22 @@ export function createIdentityVerifier(config: SyncConfig) {
     try {
       const { payload } = await jwtVerify(token, resolveKey, {
         algorithms: ['RS256'],
-        issuer: config.issuer,
-        audience: config.audience,
+        issuer: google ? [canonicalIssuer, 'accounts.google.com'] : canonicalIssuer,
+        audience,
         requiredClaims: ['sub', 'exp'],
         clockTolerance: 30
       });
-      if (payload.typ !== 'Bearer' || typeof payload.sub !== 'string' || !payload.sub.trim())
+      if (
+        typeof payload.sub !== 'string' ||
+        !payload.sub.trim() ||
+        (google
+          ? payload.aud !== audience || (payload.azp !== undefined && payload.azp !== audience)
+          : payload.typ !== 'Bearer')
+      )
         return null;
       const hash = await crypto.subtle.digest(
         'SHA-256',
-        new TextEncoder().encode(JSON.stringify([config.issuer, payload.sub]))
+        new TextEncoder().encode(JSON.stringify([canonicalIssuer, payload.sub]))
       );
       return {
         accountId: Array.from(new Uint8Array(hash), (byte) =>

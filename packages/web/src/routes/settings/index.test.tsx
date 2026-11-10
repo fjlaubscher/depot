@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { depot } from '@depot/core';
 import { TestWrapper } from '@/test/test-utils';
@@ -8,10 +9,16 @@ import Settings from './index';
 import { useFactionsContext } from '@/contexts/factions/context';
 import { initialFactionsState } from '@/contexts/factions/reducer';
 import { useSettingsContext } from '@/contexts/settings/context';
-import * as auth from '@/auth/keycloak';
+import * as auth from '@/auth';
+import * as google from '@/auth/google';
+import GoogleSignIn from './_components/google-sign-in';
 import ToastContainer from '@/components/ui/toast-container';
 
-vi.mock('@/auth/keycloak', { spy: true });
+vi.mock('@/auth', async (original) => ({
+  ...(await original<typeof import('@/auth')>()),
+  authProvider: 'google'
+}));
+vi.mock('@/auth/google', { spy: true });
 
 vi.mock('@/contexts/factions/context', { spy: true });
 vi.mock('@/contexts/settings/context', { spy: true });
@@ -229,6 +236,67 @@ describe('Settings translations', () => {
 
 describe('Settings authentication', () => {
   afterEach(() => vi.restoreAllMocks());
+  it.each(['fr', 'en'])(
+    'renders Google during connection and cleans it up in %s',
+    async (language) => {
+      await i18n.changeLanguage(language);
+      let state: auth.AuthState = {
+        status: 'disabled',
+        enabled: false,
+        identity: null,
+        error: null
+      };
+      vi.spyOn(auth, 'getAuthState').mockImplementation(() => state);
+      vi.spyOn(auth, 'initializeAuth').mockResolvedValue(undefined);
+      const connect = vi.spyOn(auth, 'connect').mockResolvedValue(undefined);
+      const cleaned = vi.fn();
+      vi.spyOn(google, 'renderGoogleButton').mockImplementation((container) => {
+        const button = document.createElement('button');
+        button.textContent = 'Google';
+        container.append(button);
+        return () => {
+          cleaned();
+          container.replaceChildren();
+        };
+      });
+      const view = render(<Settings />, { wrapper: TestWrapper });
+      expect(screen.queryByRole('button', { name: 'Google' })).not.toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole('button', { name: language === 'fr' ? 'Se connecter' : 'Connect' })
+      );
+      expect(connect).toHaveBeenCalledOnce();
+      state = { ...state, status: 'connecting' };
+      view.rerender(<Settings />);
+      const button = screen.getByRole('button', { name: 'Google' });
+      button.focus();
+      expect(button).toHaveFocus();
+      state = { ...state, status: 'connected', enabled: true };
+      view.rerender(<Settings />);
+      expect(cleaned).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('button', { name: 'Google' })).not.toBeInTheDocument();
+      state = { ...state, status: 'required', identity: null };
+      view.rerender(<Settings />);
+      expect(screen.getByTestId('sync-status')).toHaveTextContent(
+        language === 'fr' ? 'Connexion nécessaire' : 'Connection required'
+      );
+      state = { ...state, status: 'error', error: 'login' };
+      view.rerender(<Settings />);
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    }
+  );
+  it('cleans each Google button mount under StrictMode', () => {
+    const cleanup = vi.fn();
+    vi.spyOn(google, 'renderGoogleButton').mockReturnValue(cleanup);
+    const view = render(
+      <StrictMode>
+        <GoogleSignIn />
+      </StrictMode>
+    );
+    expect(google.renderGoogleButton).toHaveBeenCalledTimes(2);
+    expect(cleanup).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+  });
   it.each(['en', 'fr'])(
     'shows accessible session controls and all states in %s',
     async (language) => {

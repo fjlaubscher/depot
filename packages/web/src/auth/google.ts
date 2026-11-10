@@ -1,0 +1,284 @@
+import { offlineStorage } from '@/data/offline-storage';
+import type { AuthState } from './keycloak';
+
+type GoogleIdentity = {
+  initialize(options: {
+    client_id: string;
+    nonce: string;
+    auto_select: boolean;
+    callback: (response: unknown) => Promise<void>;
+  }): void;
+  prompt(): void;
+  cancel(): void;
+  disableAutoSelect(): void;
+  renderButton(container: HTMLElement, options: { type: string; theme: string }): void;
+};
+declare global {
+  interface Window {
+    google?: { accounts: { id: GoogleIdentity } };
+  }
+}
+const clientId =
+  import.meta.env.VITE_SYNC_AUTH_PROVIDER === 'google'
+    ? import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim()
+    : undefined;
+let state: AuthState = {
+  status: clientId ? 'disabled' : 'unconfigured',
+  enabled: false,
+  identity: null,
+  error: null
+};
+const listeners = new Set<() => void>();
+export const getAuthState = () => state;
+export const subscribeAuth = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+const publish = (next: Partial<AuthState>) => {
+  state = { ...state, ...next };
+  listeners.forEach((listener) => listener());
+};
+let sdk: Promise<GoogleIdentity> | undefined;
+let initialization: Promise<void> | undefined;
+let connection: Promise<void> | undefined;
+let generation = 0;
+let manual = false;
+let buttonMounts = 0;
+let committing = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let request: AbortController | undefined;
+
+function loadSdk() {
+  sdk ??= new Promise<GoogleIdentity>((resolve, reject) => {
+    const script = document.createElement('script');
+    const finish = (error?: Error) => {
+      clearTimeout(timeout);
+      script.onload = script.onerror = null;
+      if (error) {
+        script.remove();
+        reject(error);
+      } else resolve(window.google!.accounts.id);
+    };
+    const timeout = setTimeout(() => finish(new Error('SDK timeout')), 5000);
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.onload = () =>
+      finish(window.google?.accounts?.id ? undefined : new Error('SDK unavailable'));
+    script.onerror = () => finish(new Error('SDK unavailable'));
+    document.head.append(script);
+  }).catch((error) => {
+    sdk = undefined;
+    throw error;
+  });
+  return sdk;
+}
+function invalidate() {
+  ++generation;
+  manual = false;
+  buttonMounts = 0;
+  committing = false;
+  clearTimeout(timer);
+  request?.abort();
+  request = undefined;
+  try {
+    window.google?.accounts.id.cancel();
+  } catch {
+    /* Late results are invalidated locally. */
+  }
+}
+function fail(id: number, error: AuthState['error']) {
+  if (id !== generation) return;
+  invalidate();
+  publish({ status: state.enabled ? 'required' : 'error', identity: null, error });
+}
+async function begin(automatic: boolean) {
+  invalidate();
+  const id = generation;
+  manual = !automatic;
+  publish({ status: 'connecting', error: null });
+  try {
+    const api = await loadSdk();
+    if (id !== generation) return;
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) =>
+      n.toString(16).padStart(2, '0')
+    ).join('');
+    let received = false;
+    api.initialize({
+      client_id: clientId!,
+      nonce,
+      auto_select: automatic,
+      callback: async (response) => {
+        if (id !== generation || received) return;
+        let error: AuthState['error'] = 'login';
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          if (
+            !response ||
+            typeof response !== 'object' ||
+            !('credential' in response) ||
+            typeof response.credential !== 'string'
+          )
+            throw Error();
+          const proof = response.credential;
+          const parts = proof.split('.');
+          if (parts.length !== 3) throw Error();
+          const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+          if (!payload || payload.nonce !== nonce) return;
+          if (
+            typeof payload.exp !== 'number' ||
+            !Number.isFinite(payload.exp) ||
+            payload.exp * 1000 <= Date.now()
+          )
+            throw Error();
+          received = true;
+          clearTimeout(timer);
+          error = 'identity';
+          const controller = new AbortController();
+          request = controller;
+          const value: unknown = await Promise.race([
+            (async () => {
+              const result = await fetch('/api/sync/me', {
+                cache: 'no-store',
+                credentials: 'omit',
+                signal: controller.signal,
+                headers: { Authorization: `Bearer ${proof}` }
+              });
+              if (!result.ok) throw Error();
+              return result.json();
+            })(),
+            new Promise<never>((_, reject) => {
+              timeout = setTimeout(() => {
+                controller.abort();
+                reject(Error('Identity timeout'));
+              }, 5000);
+            })
+          ]);
+          clearTimeout(timeout);
+          if (id !== generation) return;
+          if (
+            !value ||
+            typeof value !== 'object' ||
+            !('accountId' in value) ||
+            typeof value.accountId !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(value.accountId)
+          )
+            throw Error();
+          error = 'storage';
+          committing = true;
+          await offlineStorage.setSyncEnabled(true, 'google');
+          if (id !== generation) return;
+          committing = false;
+          publish({ enabled: true });
+          if (payload.exp * 1000 <= Date.now()) {
+            fail(id, 'login');
+            return;
+          }
+          publish({ status: 'connected', identity: { accountId: value.accountId }, error: null });
+          timer = setTimeout(
+            () => fail(id, 'login'),
+            Math.min(payload.exp * 1000 - Date.now(), 2147483647)
+          );
+        } catch {
+          fail(id, error);
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+    });
+    timer = setTimeout(() => fail(id, 'login'), 60000);
+    if (automatic) api.prompt();
+  } catch {
+    fail(id, 'login');
+  }
+}
+export function initializeAuth(): Promise<void> {
+  initialization ??= (async () => {
+    if (!clientId) return;
+    const id = generation;
+    try {
+      const settings = await offlineStorage.getSettings();
+      if (id !== generation) return;
+      if (settings?.syncEnabled !== true || settings.syncProvider !== 'google') return;
+      publish({ enabled: true, status: 'required' });
+      if (navigator.onLine) await begin(true);
+    } catch {
+      fail(id, 'storage');
+    }
+  })();
+  return initialization;
+}
+export function connect(): Promise<void> {
+  if (!clientId) return Promise.resolve();
+  connection ??= (async () => {
+    const id = generation;
+    await initializeAuth();
+    if (id !== generation || state.status === 'connected' || state.status === 'connecting') return;
+    await begin(false);
+  })().finally(() => {
+    connection = undefined;
+  });
+  return connection;
+}
+async function stop(logout: boolean) {
+  invalidate();
+  publish({
+    status: clientId ? 'disabled' : 'unconfigured',
+    enabled: false,
+    identity: null,
+    error: null
+  });
+  if (logout) {
+    try {
+      window.google?.accounts.id.disableAutoSelect();
+    } catch {
+      publish({ error: 'logout' });
+    }
+  }
+  try {
+    await offlineStorage.setSyncEnabled(false);
+  } catch {
+    publish({ error: 'storage' });
+  }
+}
+export const disable = () => stop(false);
+export const disconnect = () => stop(true);
+export function renderGoogleButton(container: HTMLElement): () => void {
+  let mounted = true;
+  const id = generation;
+  const participates = manual && sdk !== undefined;
+  if (participates) ++buttonMounts;
+  if (participates && sdk)
+    void sdk
+      .then((api) => {
+        if (mounted && id === generation && manual)
+          api.renderButton(container, { type: 'standard', theme: 'outline' });
+      })
+      .catch(() => {});
+  return () => {
+    mounted = false;
+    container.replaceChildren();
+    if (participates && id === generation) --buttonMounts;
+    // StrictMode remounts synchronously; navigation leaves no owner for the attempt.
+    void Promise.resolve().then(() => {
+      if (
+        !participates ||
+        id !== generation ||
+        buttonMounts ||
+        !manual ||
+        state.status !== 'connecting'
+      )
+        return;
+      const restore = committing;
+      const enabled = state.enabled;
+      invalidate();
+      const stopped = generation;
+      publish({ status: enabled ? 'required' : 'disabled', identity: null, error: null });
+      if (restore)
+        void offlineStorage.setSyncEnabled(enabled).catch(() => {
+          if (stopped === generation) publish({ error: 'storage' });
+        });
+    });
+  };
+}
