@@ -146,7 +146,10 @@ describe('useRosters', () => {
       await result.current.deleteRoster('delete-me');
     });
 
-    expect(mockOfflineStorage.deleteRoster).toHaveBeenCalledWith('delete-me');
+    expect(mockOfflineStorage.deleteRoster).toHaveBeenCalledWith('delete-me', {
+      accountId: null,
+      generation: 0
+    });
     expect(result.current.rosters).toEqual(rostersAfterDelete);
   });
 
@@ -186,7 +189,10 @@ describe('useRosters', () => {
     expect(created.id).not.toBe(originalRoster.id);
     expect(created.name).toBe('Original Roster (Copy)');
     expect(created.units[0]?.id).not.toBe(originalRoster.units[0]?.id);
-    expect(mockOfflineStorage.saveRoster).toHaveBeenCalledWith(created);
+    expect(mockOfflineStorage.saveRoster).toHaveBeenCalledWith(created, {
+      accountId: null,
+      generation: 0
+    });
     expect(result.current.rosters).toEqual([originalRoster, created]);
   });
 

@@ -94,3 +94,23 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
 });
+
+// Most component tests exercise UI, not IndexedDB/coordination (covered separately).
+vi.mock('@/data/personal-session', () => {
+  const scope = { accountId: null, generation: 0 };
+  const snapshot = { status: 'ready', scope, error: null };
+  return {
+    getPersonalSession: () => snapshot,
+    subscribePersonalSession: () => () => {},
+    initializePersonalSession: async () => {},
+    isCurrentPersonalScope: () => true,
+    runPersonalTask: async (_scope: unknown, work: () => Promise<unknown>) => work(),
+    registerPersonalEditor: () => () => {},
+    changePersonalAccount: vi.fn(),
+    PersonalSessionError: class extends Error {
+      constructor(public code: string) {
+        super(code);
+      }
+    }
+  };
+});

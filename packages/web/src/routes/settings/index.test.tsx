@@ -1,3 +1,4 @@
+import * as personal from '@/contexts/personal/context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -335,11 +336,11 @@ describe('Settings authentication', () => {
             const button = screen.getByRole('button', { name });
             button.focus();
             expect(button).toHaveFocus();
-            fireEvent.click(button);
+            await act(async () => fireEvent.click(button));
             expect(auth[command]).toHaveBeenCalledOnce();
           }
         } else if (status !== 'connecting') {
-          fireEvent.click(screen.getByRole('button', { name: label }));
+          await act(async () => fireEvent.click(screen.getByRole('button', { name: label })));
         }
       }
       expect(auth.connect).toHaveBeenCalledTimes(3);
@@ -350,4 +351,33 @@ describe('Settings authentication', () => {
       );
     }
   );
+});
+
+it('offers detach retry while disabled with a durable owner and disables controls while saving', async () => {
+  vi.spyOn(auth, 'getAuthState').mockReturnValue({
+    status: 'disabled',
+    enabled: false,
+    identity: null,
+    error: 'storage'
+  });
+  vi.spyOn(auth, 'initializeAuth').mockResolvedValue(undefined);
+  const disconnect = vi.spyOn(auth, 'disconnect').mockResolvedValue(undefined);
+  const session = vi
+    .spyOn(personal, 'usePersonalSession')
+    .mockReturnValue({ status: 'ready', scope: { accountId: 'a', generation: 1 }, error: null });
+  const view = render(<Settings />, { wrapper: TestWrapper });
+  const retry = screen.getByRole('button', { name: 'Disconnect' });
+  expect(retry).toBeEnabled();
+  await act(async () => fireEvent.click(retry));
+  expect(disconnect).toHaveBeenCalledOnce();
+  session.mockReturnValue({
+    status: 'pausing',
+    scope: { accountId: 'a', generation: 1 },
+    error: null
+  });
+  view.rerender(<Settings />);
+  expect(screen.getByTestId('sync-status')).toHaveTextContent('Saving locally');
+  expect(screen.getByRole('button', { name: 'Disconnect' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Connect' })).toBeDisabled();
+  vi.restoreAllMocks();
 });

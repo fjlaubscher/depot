@@ -1,3 +1,10 @@
+import {
+  changePersonalAccount,
+  initializePersonalSession,
+  getPersonalSession,
+  subscribePersonalSession,
+  isCurrentPersonalScope
+} from '@/data/personal-session';
 import { offlineStorage } from '@/data/offline-storage';
 import type { AuthState } from './keycloak';
 
@@ -49,6 +56,20 @@ let buttonMounts = 0;
 let committing = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let request: AbortController | undefined;
+let binding: Promise<void> | undefined;
+let bindingController: AbortController | undefined;
+let localGeneration: number | undefined;
+subscribePersonalSession(() => {
+  const scope = getPersonalSession().scope;
+  if (state.identity && scope?.generation !== localGeneration) {
+    invalidate();
+    publish({ status: 'disabled', enabled: false, identity: null, error: null });
+  }
+});
+const personalError = (error: unknown): AuthState['error'] => {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  return code === 'account' || code === 'transition' ? code : 'storage';
+};
 
 function loadSdk() {
   sdk ??= new Promise<GoogleIdentity>((resolve, reject) => {
@@ -81,6 +102,7 @@ function invalidate() {
   committing = false;
   clearTimeout(timer);
   request?.abort();
+  bindingController?.abort();
   request = undefined;
   try {
     window.google?.accounts.id.cancel();
@@ -96,6 +118,7 @@ function fail(id: number, error: AuthState['error']) {
 async function begin(automatic: boolean) {
   invalidate();
   const id = generation;
+  const scope = getPersonalSession().scope;
   manual = !automatic;
   publish({ status: 'connecting', error: null });
   try {
@@ -165,9 +188,21 @@ async function begin(automatic: boolean) {
             !/^[a-f0-9]{64}$/.test(value.accountId)
           )
             throw Error();
+          if (!scope || !isCurrentPersonalScope(scope)) {
+            fail(id, 'transition');
+            return;
+          }
           error = 'storage';
           committing = true;
-          await offlineStorage.setSyncEnabled(true, 'google');
+          bindingController = new AbortController();
+          binding = changePersonalAccount(value.accountId, 'google', bindingController.signal);
+          try {
+            await binding;
+          } catch (cause) {
+            error = personalError(cause);
+            throw cause;
+          }
+          localGeneration = getPersonalSession().scope?.generation;
           if (id !== generation) return;
           committing = false;
           publish({ enabled: true });
@@ -195,6 +230,7 @@ async function begin(automatic: boolean) {
 }
 export function initializeAuth(): Promise<void> {
   initialization ??= (async () => {
+    await initializePersonalSession();
     if (!clientId) return;
     const id = generation;
     try {
@@ -237,9 +273,11 @@ async function stop(logout: boolean) {
     }
   }
   try {
+    await binding?.catch(() => {});
     await offlineStorage.setSyncEnabled(false);
-  } catch {
-    publish({ error: 'storage' });
+    if (logout) await changePersonalAccount(null);
+  } catch (error) {
+    publish({ error: personalError(error) });
   }
 }
 export const disable = () => stop(false);
@@ -276,9 +314,12 @@ export function renderGoogleButton(container: HTMLElement): () => void {
       const stopped = generation;
       publish({ status: enabled ? 'required' : 'disabled', identity: null, error: null });
       if (restore)
-        void offlineStorage.setSyncEnabled(enabled).catch(() => {
-          if (stopped === generation) publish({ error: 'storage' });
-        });
+        void Promise.resolve(binding)
+          .catch(() => {})
+          .then(() => offlineStorage.setSyncEnabled(enabled))
+          .catch(() => {
+            if (stopped === generation) publish({ error: 'storage' });
+          });
     });
   };
 }

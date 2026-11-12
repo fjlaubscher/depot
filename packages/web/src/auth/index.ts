@@ -1,3 +1,4 @@
+import { initializePersonalSession } from '@/data/personal-session';
 import * as keycloak from './keycloak';
 import * as google from './google';
 import { buildAbsoluteUrl } from '@/utils/paths';
@@ -10,6 +11,7 @@ const client = authProvider === 'google' ? google : keycloak;
 export const { getAuthState, subscribeAuth, connect, disable, disconnect } = client;
 export const isAuthCallback = keycloak.isAuthCallback;
 export async function initializeAuth(): Promise<void> {
+  await initializePersonalSession();
   if (isAuthCallback() && authProvider !== 'keycloak') {
     history.replaceState(history.state, '', buildAbsoluteUrl('/settings'));
     return;

@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { usePersonalSession } from '@/contexts/personal/context';
 import type { depot } from '@depot/core';
 import { useTranslation } from 'react-i18next';
 
@@ -25,6 +27,17 @@ import { shouldShowInstallAffordance } from '@/lib/pwa-install';
 const Settings = () => {
   const { t } = useTranslation(['settings', 'common']);
   const auth = useAuthContext();
+  const personal = usePersonalSession();
+  const [busy, setBusy] = useState(false);
+  const saving = personal.status === 'pausing';
+  const command = async (action: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await action();
+    } finally {
+      setBusy(false);
+    }
+  };
   const { showToast } = useToast();
   const { settings, updateSettings } = useSettingsContext();
   const { offlineFactions, clearOfflineData, loading } = useFactionsContext();
@@ -154,9 +167,12 @@ const Settings = () => {
           <SectionHeader title={t('sync.title')} />
           <div className="surface-card flex flex-col gap-2 p-4">
             <p role="status" data-testid="sync-status" className="text-sm text-body">
-              {t(`sync.${auth.status}`)}
+              {saving ? t('sync.saving') : t(`sync.${auth.status}`)}
             </p>
             <p className="text-sm text-subtle">{t('sync.local')}</p>
+            {auth.status === 'disabled' && !personal.scope?.accountId && (
+              <p className="text-sm text-subtle">{t('sync.kept')}</p>
+            )}
             {authProvider === 'google' && auth.status === 'connecting' && (
               <>
                 <p className="text-sm text-body">{t('sync.google')}</p>
@@ -168,24 +184,34 @@ const Settings = () => {
                 {t(`sync.errors.${auth.error}`)}
               </p>
             )}
-            {auth.status !== 'unconfigured' && (
+            {(auth.status !== 'unconfigured' || personal.scope?.accountId) && (
               <div className="flex flex-wrap gap-2">
-                {auth.status !== 'connected' && (
+                {auth.status !== 'connected' && auth.status !== 'unconfigured' && (
                   <Button
                     size="sm"
-                    disabled={auth.status === 'connecting'}
-                    onClick={() => void auth.connect()}
+                    disabled={busy || saving || auth.status === 'connecting'}
+                    onClick={() => void command(auth.connect)}
                   >
                     {t('sync.connect')}
                   </Button>
                 )}
                 {(auth.enabled || auth.status === 'connecting') && (
-                  <Button size="sm" variant="secondary" onClick={() => void auth.disable()}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy || saving}
+                    onClick={() => void command(auth.disable)}
+                  >
                     {t('sync.disable')}
                   </Button>
                 )}
-                {(auth.enabled || auth.status === 'connecting') && (
-                  <Button size="sm" variant="secondary" onClick={() => void auth.disconnect()}>
+                {(auth.enabled || auth.status === 'connecting' || personal.scope?.accountId) && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy || saving}
+                    onClick={() => void command(auth.disconnect)}
+                  >
                     {t('sync.disconnect')}
                   </Button>
                 )}

@@ -1,3 +1,5 @@
+import { usePersonalSession } from '@/contexts/personal/context';
+import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import React, { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
@@ -23,6 +25,7 @@ import CreateCollectionSheet from './create-collection-sheet';
 type Slots = { toolbar: ReactNode; body: ReactNode };
 
 const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({ children }) => {
+  const { scope } = usePersonalSession();
   const { t } = useTranslation(['collections', 'rosters']);
   const { collections, loading, error, refresh } = useCollections();
   const { dataVersion, getDatasheet, getFactionManifest } = useFactionsContext();
@@ -38,74 +41,85 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
 
   const handleDelete = async (collectionId: string) => {
     try {
-      await offlineStorage.deleteCollection(collectionId);
-      await refresh();
-      showToast({
-        type: 'success',
-        title: t('notifications.deleted'),
-        message: t('notifications.deletedMessage')
+      await runPersonalTask(scope!, async () => {
+        await offlineStorage.deleteCollection(collectionId, scope!);
+        await refresh();
+        isCurrentPersonalScope(scope!) &&
+          showToast({
+            type: 'success',
+            title: t('notifications.deleted'),
+            message: t('notifications.deletedMessage')
+          });
       });
     } catch (err) {
       console.error('Failed to delete collection', err);
-      showToast({
-        type: 'error',
-        title: t('notifications.deleteFailed'),
-        message: t('notifications.deleteError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.deleteFailed'),
+          message: t('notifications.deleteError')
+        });
     }
   };
 
   const handleDuplicate = async (collection: depot.Collection) => {
     try {
-      const currentDataVersion = dataVersion ?? null;
-      const duplicated: depot.Collection = {
-        ...collection,
-        id: crypto.randomUUID(),
-        name: t('copyName', { name: collection.name }),
-        items: collection.items.map((item) => ({ ...item, id: crypto.randomUUID() })),
-        dataVersion: currentDataVersion ?? collection.dataVersion ?? null,
-        points: { current: calculateCollectionPoints(collection) }
-      };
+      await runPersonalTask(scope!, async () => {
+        const currentDataVersion = dataVersion ?? null;
+        const duplicated: depot.Collection = {
+          ...collection,
+          id: crypto.randomUUID(),
+          name: t('copyName', { name: collection.name }),
+          items: collection.items.map((item) => ({ ...item, id: crypto.randomUUID() })),
+          dataVersion: currentDataVersion ?? collection.dataVersion ?? null,
+          points: { current: calculateCollectionPoints(collection) }
+        };
 
-      await offlineStorage.saveCollection(duplicated);
-      await refresh();
+        await offlineStorage.saveCollection(duplicated, scope!);
+        await refresh();
 
-      showToast({
-        type: 'success',
-        title: t('notifications.duplicated'),
-        message: t('notifications.duplicatedMessage', { name: duplicated.name })
+        isCurrentPersonalScope(scope!) &&
+          showToast({
+            type: 'success',
+            title: t('notifications.duplicated'),
+            message: t('notifications.duplicatedMessage', { name: duplicated.name })
+          });
       });
     } catch (err) {
       console.error('Failed to duplicate collection', err);
-      showToast({
-        type: 'error',
-        title: t('notifications.duplicateFailed'),
-        message: t('notifications.duplicateError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.duplicateFailed'),
+          message: t('notifications.duplicateError')
+        });
     }
   };
 
   const handleImportCollectionFiles = async (files: File[]) => {
     try {
-      const result = await importCollectionsFromFiles(files, {
-        dataVersion: dataVersion ?? null,
-        getDatasheet,
-        getFactionManifest,
-        saveCollection: (collection) => offlineStorage.saveCollection(collection)
+      await runPersonalTask(scope!, async () => {
+        const result = await importCollectionsFromFiles(files, {
+          dataVersion: dataVersion ?? null,
+          getDatasheet,
+          getFactionManifest,
+          saveCollection: (collection) => offlineStorage.saveCollection(collection, scope!)
+        });
+
+        if (result.imported.length > 0) {
+          await refresh();
+        }
+
+        isCurrentPersonalScope(scope!) && showToast(formatCollectionImportToast(result));
       });
-
-      if (result.imported.length > 0) {
-        await refresh();
-      }
-
-      showToast(formatCollectionImportToast(result));
     } catch (err) {
       console.error('Failed to import collections', err);
-      showToast({
-        type: 'error',
-        title: t('import.failed'),
-        message: t('import.error')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('import.failed'),
+          message: t('import.error')
+        });
     }
   };
 

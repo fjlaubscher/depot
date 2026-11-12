@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   setSyncEnabled: vi.fn(),
+  changePersonalAccount: vi.fn(),
   fetch: vi.fn(),
   initialize: vi.fn(),
   prompt: vi.fn(),
@@ -10,6 +11,21 @@ const mocks = vi.hoisted(() => ({
   renderButton: vi.fn()
 }));
 vi.mock('@/data/offline-storage', () => ({ offlineStorage: mocks }));
+const local = vi.hoisted(() => ({
+  scope: { accountId: null as string | null, generation: 0 },
+  listener: undefined as (() => void) | undefined
+}));
+vi.mock('@/data/personal-session', () => ({
+  initializePersonalSession: async () => {},
+  getPersonalSession: () => ({ scope: local.scope }),
+  isCurrentPersonalScope: (scope: { generation: number }) =>
+    scope.generation === local.scope.generation,
+  subscribePersonalSession: (fn: () => void) => {
+    local.listener = fn;
+    return () => {};
+  },
+  changePersonalAccount: mocks.changePersonalAccount
+}));
 let auth: typeof import('./google');
 const identity = { accountId: 'a'.repeat(64) };
 const script = () =>
@@ -35,12 +51,16 @@ async function start(automatic = false) {
 beforeEach(async () => {
   vi.resetModules();
   vi.resetAllMocks();
+  local.scope = { accountId: null, generation: 0 };
   vi.useFakeTimers();
   vi.stubEnv('VITE_SYNC_AUTH_PROVIDER', 'google');
   vi.stubEnv('VITE_GOOGLE_CLIENT_ID', 'google-web');
   vi.stubGlobal('fetch', mocks.fetch);
   mocks.getSettings.mockResolvedValue(null);
   mocks.setSyncEnabled.mockResolvedValue(undefined);
+  mocks.changePersonalAccount.mockImplementation((accountId, provider) =>
+    accountId ? mocks.setSyncEnabled(true, provider) : mocks.setSyncEnabled(false)
+  );
   mocks.fetch.mockResolvedValue({ ok: true, json: async () => identity });
   auth = await import('./google');
 });
@@ -265,12 +285,13 @@ it.each(['sdk', 'identity', 'storage'])(
         expect(stage === 'identity' ? mocks.fetch : mocks.setSyncEnabled).toHaveBeenCalled()
       );
     }
-    await auth.disconnect();
+    const stopping = auth.disconnect();
     if (stage === 'sdk') {
       Object.assign(window, { google: { accounts: { id: mocks } } });
       script()!.dispatchEvent(new Event('load'));
     } else deferred.resolve({ ok: true, json: async () => identity });
     await pending;
+    await stopping;
     expect(auth.getAuthState()).toMatchObject({
       status: 'disabled',
       enabled: false,
@@ -302,4 +323,43 @@ it('cleans up delayed button rendering without cancelling the active attempt', a
   await Promise.resolve();
   expect(mocks.renderButton).toHaveBeenCalledOnce();
   expect(mocks.renderButton.mock.lastCall![0]).toBe(active);
+});
+
+it('rejects a different bound account without publishing connected', async () => {
+  mocks.changePersonalAccount.mockRejectedValue(
+    Object.assign(new Error('account'), { code: 'account' })
+  );
+  await start();
+  await receive();
+  expect(auth.getAuthState()).toMatchObject({ identity: null, error: 'account' });
+});
+it('disconnects to anonymous and retains disabled state after detach commit failure', async () => {
+  mocks.changePersonalAccount.mockRejectedValueOnce(
+    Object.assign(new Error('storage'), { code: 'storage' })
+  );
+  await auth.disconnect();
+  expect(mocks.changePersonalAccount).toHaveBeenCalledWith(null);
+  expect(mocks.setSyncEnabled).toHaveBeenCalledWith(false);
+  expect(auth.getAuthState()).toMatchObject({ enabled: false, identity: null, error: 'storage' });
+});
+
+it('invalidates this tab session when another tab detaches', async () => {
+  await start();
+  await receive();
+  expect(auth.getAuthState().status).toBe('connected');
+  local.scope = { accountId: null, generation: 2 };
+  local.listener!();
+  expect(auth.getAuthState()).toMatchObject({ status: 'disabled', enabled: false, identity: null });
+});
+it('does not restore binding after a late identity response from an earlier generation', async () => {
+  const response = Promise.withResolvers<unknown>();
+  mocks.fetch.mockReturnValueOnce(response.promise);
+  await start();
+  const pending = receive();
+  await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalled());
+  local.scope = { accountId: null, generation: 2 };
+  response.resolve({ ok: true, json: async () => identity });
+  await pending;
+  expect(mocks.changePersonalAccount).not.toHaveBeenCalled();
+  expect(auth.getAuthState().identity).toBeNull();
 });

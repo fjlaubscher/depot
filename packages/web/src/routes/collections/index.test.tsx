@@ -90,7 +90,8 @@ describe('CollectionsPage', () => {
     );
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith(
-        expect.objectContaining({ name: `Mes Tyranides ${suffix}` })
+        expect.objectContaining({ name: `Mes Tyranides ${suffix}` }),
+        { accountId: null, generation: 0 }
       )
     );
     await act(() => i18n.changeLanguage(language === 'fr' ? 'en' : 'fr'));

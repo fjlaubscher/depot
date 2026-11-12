@@ -17,7 +17,7 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const state = useSyncExternalStore(subscribeAuth, getAuthState);
   useEffect(() => {
-    void initializeAuth();
+    void initializeAuth().catch(() => {});
   }, []);
   return (
     <AuthContext.Provider value={{ ...state, connect, disable, disconnect }}>

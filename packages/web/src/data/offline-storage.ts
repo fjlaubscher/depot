@@ -8,7 +8,7 @@ import type { CachedFaction } from '@/types/offline';
 // Database configuration constants
 const DB_CONFIG = {
   NAME: 'depot-offline',
-  VERSION: 11 // Force cache destroy/rebuild after offline schema changes
+  VERSION: 12
 } as const;
 
 const STORES = {
@@ -18,6 +18,7 @@ const STORES = {
   SETTINGS: 'settings',
   USER_DATA: 'userData',
   ROSTERS: 'rosters',
+  PERSONAL_STATE: 'personalState',
   COLLECTIONS: 'collections'
 } as const;
 
@@ -26,6 +27,12 @@ const KEYS = {
   DATA_VERSION: 'data-version',
   BOOKMARKS: 'bookmarks'
 } as const;
+
+export type PersonalScope = Readonly<{ accountId: string | null; generation: number }>;
+export type PersonalState = PersonalScope & { transitionId: string | null };
+const initialPersonalState: PersonalState = { accountId: null, generation: 0, transitionId: null };
+export const samePersonalScope = (a: PersonalScope, b: PersonalScope) =>
+  a.accountId === b.accountId && a.generation === b.generation;
 
 const stampTimestamps = <T extends { createdAt?: string; updatedAt?: string }>(
   entity: T
@@ -90,8 +97,25 @@ class OfflineStorage {
       this.dbPromise = new Promise((resolve, reject) => {
         const request = indexedDB.open(DB_CONFIG.NAME, DB_CONFIG.VERSION);
 
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => resolve(request.result);
+        let failed = false;
+        const fail = (error: unknown) => {
+          failed = true;
+          this.dbPromise = null;
+          reject(error);
+        };
+        request.onerror = () => fail(request.error);
+        request.onblocked = () => fail(new Error('Close other Muster tabs and retry'));
+        request.onsuccess = () => {
+          if (failed) {
+            request.result.close();
+            return;
+          }
+          request.result.onversionchange = () => {
+            request.result.close();
+            this.dbPromise = null;
+          };
+          resolve(request.result);
+        };
 
         request.onupgradeneeded = () => {
           const db = request.result;
@@ -127,11 +151,15 @@ class OfflineStorage {
             db.createObjectStore(STORES.SETTINGS);
           }
 
-          // Create or reset user data store (my factions etc.)
+          // Preserve bookmarks while invalidating the public catalog version.
           if (!db.objectStoreNames.contains(STORES.USER_DATA)) {
             db.createObjectStore(STORES.USER_DATA);
           } else {
-            upgradeTransaction?.objectStore(STORES.USER_DATA).clear();
+            upgradeTransaction?.objectStore(STORES.USER_DATA).delete(KEYS.DATA_VERSION);
+          }
+
+          if (!db.objectStoreNames.contains(STORES.PERSONAL_STATE)) {
+            db.createObjectStore(STORES.PERSONAL_STATE);
           }
 
           // Saves survive upgrades: they hold ids and selections, and load
@@ -147,7 +175,10 @@ class OfflineStorage {
       });
     }
 
-    return this.dbPromise;
+    return this.dbPromise.catch((error) => {
+      this.dbPromise = null;
+      throw error;
+    });
   }
 
   private async store(
@@ -156,6 +187,96 @@ class OfflineStorage {
   ): Promise<IDBObjectStore> {
     const db = await this.getDB();
     return db.transaction([storeName], mode).objectStore(storeName);
+  }
+
+  async getPersonalState(): Promise<PersonalState> {
+    const store = await this.store(STORES.PERSONAL_STATE);
+    return (await req(store.get('current'))) ?? { ...initialPersonalState };
+  }
+
+  private async personalTransaction<T>(
+    stores: string[],
+    work: (transaction: IDBTransaction, state: PersonalState, done: (value: T) => void) => void
+  ): Promise<T> {
+    const db = await this.getDB();
+    return new Promise<T>((resolve, reject) => {
+      const tx = db.transaction([STORES.PERSONAL_STATE, ...stores], 'readwrite');
+      let result: T;
+      let failure: unknown;
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = tx.onabort = () =>
+        reject(failure ?? tx.error ?? new Error('Personal transaction aborted'));
+      const read = tx.objectStore(STORES.PERSONAL_STATE).get('current');
+      read.onsuccess = () => {
+        try {
+          work(tx, read.result ?? { ...initialPersonalState }, (value) => {
+            result = value;
+          });
+        } catch (error) {
+          failure = error;
+          tx.abort();
+        }
+      };
+    });
+  }
+
+  async beginPersonalTransition(expected: PersonalScope, transitionId: string): Promise<void> {
+    return this.personalTransaction([], (tx, state) => {
+      if (!samePersonalScope(state, expected) || state.transitionId)
+        throw new Error('Obsolete personal scope');
+      tx.objectStore(STORES.PERSONAL_STATE).put({ ...state, transitionId }, 'current');
+    });
+  }
+
+  async finishPersonalTransition(
+    expected: PersonalScope,
+    transitionId: string,
+    accountId: string | null,
+    provider?: depot.Settings['syncProvider']
+  ): Promise<PersonalScope> {
+    return this.personalTransaction([STORES.SETTINGS], (tx, state, done) => {
+      if (!samePersonalScope(state, expected) || state.transitionId !== transitionId)
+        throw new Error('Obsolete personal transition');
+      if (state.accountId && accountId && state.accountId !== accountId)
+        throw new Error('Sign out before using another account');
+      if (accountId && !provider) throw new Error('Missing provider');
+      const scope = {
+        accountId,
+        generation: state.generation + Number(accountId !== state.accountId)
+      };
+      const settings = tx.objectStore(STORES.SETTINGS);
+      const read = settings.get(KEYS.SETTINGS);
+      read.onsuccess = () => {
+        settings.put(
+          mergeSettingsWithDefaults({
+            ...read.result,
+            syncEnabled: accountId !== null,
+            ...(provider ? { syncProvider: provider } : {})
+          }),
+          KEYS.SETTINGS
+        );
+        tx.objectStore(STORES.PERSONAL_STATE).put({ ...scope, transitionId: null }, 'current');
+        done(scope);
+      };
+    });
+  }
+
+  async cancelPersonalTransition(transitionId: string): Promise<void> {
+    return this.personalTransaction([], (tx, state) => {
+      if (state.transitionId === transitionId)
+        tx.objectStore(STORES.PERSONAL_STATE).put({ ...state, transitionId: null }, 'current');
+    });
+  }
+
+  private writePersonal<T>(
+    store: string,
+    expected: PersonalScope,
+    work: (store: IDBObjectStore, done: (value: T) => void) => void
+  ): Promise<T> {
+    return this.personalTransaction([store], (tx, state, done) => {
+      if (!samePersonalScope(state, expected)) throw new Error('Obsolete personal scope');
+      work(tx.objectStore(store), done);
+    });
   }
 
   // Faction Index Operations
@@ -228,14 +349,16 @@ class OfflineStorage {
     }
   }
 
-  async saveCollection(collection: depot.Collection): Promise<void> {
-    const store = await this.store(STORES.COLLECTIONS, 'readwrite');
-    await req(store.put(stampTimestamps(toStoredCollection(normalizeCollection(collection)))));
+  async saveCollection(collection: depot.Collection, expected: PersonalScope): Promise<void> {
+    return this.writePersonal(STORES.COLLECTIONS, expected, (store) => {
+      store.put(stampTimestamps(toStoredCollection(normalizeCollection(collection))));
+    });
   }
 
-  async deleteCollection(id: string): Promise<void> {
-    const store = await this.store(STORES.COLLECTIONS, 'readwrite');
-    await req(store.delete(id));
+  async deleteCollection(id: string, expected: PersonalScope): Promise<void> {
+    return this.writePersonal(STORES.COLLECTIONS, expected, (store) => {
+      store.delete(id);
+    });
   }
 
   async getAllCachedFactions(): Promise<CachedFaction[]> {
@@ -349,27 +472,33 @@ class OfflineStorage {
     }
   }
 
-  async setBookmarks(bookmarks: depot.Bookmark[]): Promise<void> {
-    const store = await this.store(STORES.USER_DATA, 'readwrite');
-    await req(store.put(bookmarks, KEYS.BOOKMARKS));
+  async setBookmarks(bookmarks: depot.Bookmark[], expected: PersonalScope): Promise<void> {
+    return this.writePersonal(STORES.USER_DATA, expected, (store) => {
+      store.put(bookmarks, KEYS.BOOKMARKS);
+    });
   }
 
   /** Returns true when the bookmark is present after the toggle. */
-  async toggleBookmark(bookmark: depot.Bookmark): Promise<boolean> {
-    const existing = await this.getBookmarks();
-    const isPresent = existing.some((entry) => entry.id === bookmark.id);
-    if (isPresent) {
-      await this.setBookmarks(existing.filter((entry) => entry.id !== bookmark.id));
-      return false;
-    }
-    await this.setBookmarks([bookmark, ...existing]);
-    return true;
+  async toggleBookmark(bookmark: depot.Bookmark, expected: PersonalScope): Promise<boolean> {
+    return this.writePersonal(STORES.USER_DATA, expected, (store, done) => {
+      const read = store.get(KEYS.BOOKMARKS);
+      read.onsuccess = () => {
+        const existing: depot.Bookmark[] = read.result ?? [];
+        const present = existing.some((entry) => entry.id === bookmark.id);
+        store.put(
+          present ? existing.filter((entry) => entry.id !== bookmark.id) : [bookmark, ...existing],
+          KEYS.BOOKMARKS
+        );
+        done(!present);
+      };
+    });
   }
 
   // Roster Operations
-  async saveRoster(roster: depot.Roster): Promise<void> {
-    const store = await this.store(STORES.ROSTERS, 'readwrite');
-    await req(store.put(stampTimestamps(toStoredRoster(normalizeRoster(roster)))));
+  async saveRoster(roster: depot.Roster, expected: PersonalScope): Promise<void> {
+    return this.writePersonal(STORES.ROSTERS, expected, (store) => {
+      store.put(stampTimestamps(toStoredRoster(normalizeRoster(roster))));
+    });
   }
 
   async getRoster(rosterId: string): Promise<depot.StoredRoster | null> {
@@ -392,9 +521,10 @@ class OfflineStorage {
     }
   }
 
-  async deleteRoster(rosterId: string): Promise<void> {
-    const store = await this.store(STORES.ROSTERS, 'readwrite');
-    await req(store.delete(rosterId));
+  async deleteRoster(rosterId: string, expected: PersonalScope): Promise<void> {
+    return this.writePersonal(STORES.ROSTERS, expected, (store) => {
+      store.delete(rosterId);
+    });
   }
 
   // Database Management

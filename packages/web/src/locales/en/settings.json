@@ -69,7 +69,13 @@
       "login": "Unable to connect. Please try again.",
       "identity": "Your identity could not be verified. Please reconnect.",
       "storage": "Unable to save your choice. No connection was confirmed.",
-      "logout": "Disconnected locally. The provider session may still be open."
-    }
+      "logout": "Disconnected locally. The provider session may still be open.",
+      "account": "Sign out before using another account.",
+      "transition": "Local saving could not finish. Check the other tabs, then try again."
+    },
+    "saving": "Saving locally",
+    "retry": "Retry",
+    "kept": "Your data stays on this device.",
+    "loadError": "Local data could not be opened. Close other Muster tabs, then retry."
   }
 }

@@ -69,7 +69,13 @@
       "login": "Impossible de se connecter. Veuillez réessayer.",
       "identity": "Votre identité n’a pas pu être vérifiée. Veuillez vous reconnecter.",
       "storage": "Impossible d’enregistrer votre choix. Aucune connexion n’a été confirmée.",
-      "logout": "Déconnexion locale effectuée. La session du fournisseur peut rester ouverte."
-    }
+      "logout": "Déconnexion locale effectuée. La session du fournisseur peut rester ouverte.",
+      "account": "Déconnectez-vous avant d'utiliser un autre compte.",
+      "transition": "Impossible de terminer l'enregistrement local. Vérifiez les autres onglets, puis réessayez."
+    },
+    "saving": "Enregistrement local en cours",
+    "retry": "Réessayer",
+    "kept": "Les données restent sur cet appareil.",
+    "loadError": "Impossible d’ouvrir les données locales. Fermez les autres onglets Muster, puis réessayez."
   }
 }

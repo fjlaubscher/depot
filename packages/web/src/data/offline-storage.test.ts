@@ -24,7 +24,8 @@ const mockTransaction = {
   onerror: null,
   oncomplete: null as any,
   onabort: null as any,
-  error: null as any
+  error: null as any,
+  abort: vi.fn()
 };
 
 const mockObjectStore = {
@@ -206,7 +207,20 @@ describe('OfflineStorage', () => {
     });
 
     mockDatabase.transaction.mockReturnValue(mockTransaction);
-    mockTransaction.objectStore.mockReturnValue(mockObjectStore);
+    mockTransaction.abort.mockImplementation(() => mockTransaction.onabort?.());
+    mockTransaction.objectStore.mockImplementation((name: string) => {
+      if (name !== 'personalState') return mockObjectStore;
+      return {
+        get: () => {
+          const read: any = { result: undefined };
+          setTimeout(() => {
+            read.onsuccess?.();
+            queueMicrotask(() => mockTransaction.oncomplete?.());
+          }, 0);
+          return read;
+        }
+      };
+    });
   });
 
   afterEach(() => {
@@ -685,7 +699,9 @@ describe('OfflineStorage', () => {
         return request;
       });
 
-      await expect(offlineStorage.saveRoster(mockRoster)).resolves.toBeUndefined();
+      await expect(
+        offlineStorage.saveRoster(mockRoster, { accountId: null, generation: 0 })
+      ).resolves.toBeUndefined();
       expect(mockObjectStore.put).toHaveBeenCalledWith(
         expect.objectContaining({
           id: mockRoster.id,
@@ -710,17 +726,20 @@ describe('OfflineStorage', () => {
         return request;
       });
 
-      await offlineStorage.saveRoster({
-        ...mockRoster,
-        units: [
-          {
-            id: 'unit-1',
-            datasheet: mockFaction.datasheets[0],
-            modelCost: { datasheetId: 'captain', line: '1', description: '1 model', cost: '80' },
-            selectedWargear: []
-          }
-        ]
-      });
+      await offlineStorage.saveRoster(
+        {
+          ...mockRoster,
+          units: [
+            {
+              id: 'unit-1',
+              datasheet: mockFaction.datasheets[0],
+              modelCost: { datasheetId: 'captain', line: '1', description: '1 model', cost: '80' },
+              selectedWargear: []
+            }
+          ]
+        },
+        { accountId: null, generation: 0 }
+      );
 
       const [saved] = mockObjectStore.put.mock.calls.at(-1) as [depot.StoredRoster];
       expect(saved.units[0].datasheet).toEqual({
@@ -796,20 +815,20 @@ describe('OfflineStorage', () => {
         return request;
       });
 
-      await expect(offlineStorage.deleteRoster('test-roster')).resolves.toBeUndefined();
+      await expect(
+        offlineStorage.deleteRoster('test-roster', { accountId: null, generation: 0 })
+      ).resolves.toBeUndefined();
       expect(mockObjectStore.delete).toHaveBeenCalledWith('test-roster');
     });
 
     it('should handle roster save errors', async () => {
       mockObjectStore.put.mockImplementation(() => {
-        const request = { ...mockRequest };
-        setTimeout(() => {
-          if (request.onerror) request.onerror();
-        }, 0);
-        return request;
+        throw new Error('Disk full');
       });
 
-      await expect(offlineStorage.saveRoster(mockRoster)).rejects.toThrow();
+      await expect(
+        offlineStorage.saveRoster(mockRoster, { accountId: null, generation: 0 })
+      ).rejects.toThrow();
     });
 
     it('should handle roster retrieval errors gracefully', async () => {
@@ -847,5 +866,128 @@ describe('OfflineStorage', () => {
 
       consoleSpy.mockRestore();
     });
+  });
+});
+
+describe('personal state transactions', () => {
+  let storage: typeof offlineStorage;
+  let read: any;
+  let tx: any;
+  let put: ReturnType<typeof vi.fn>;
+  const anonymous = { accountId: null, generation: 0 };
+  beforeEach(async () => {
+    vi.resetModules();
+    storage = (await import('./offline-storage')).offlineStorage;
+    read = {};
+    put = vi.fn();
+    tx = { objectStore: () => ({ get: () => read, put }), abort: vi.fn() };
+    global.indexedDB = {
+      open: vi.fn(() => {
+        const request: any = {};
+        queueMicrotask(() => {
+          request.result = { transaction: () => tx };
+          request.onsuccess();
+        });
+        return request;
+      })
+    } as any;
+  });
+  it('fails personal state reads instead of assuming anonymous', async () => {
+    const pending = storage.getPersonalState();
+    const rejected = expect(pending).rejects.toThrow('unavailable');
+    await vi.waitFor(() => expect(read.onerror).toBeTypeOf('function'));
+    read.error = new Error('unavailable');
+    read.onerror();
+    await rejected;
+  });
+  it('waits for transaction completion before finishing account binding', async () => {
+    let settled = false;
+    const pending = storage
+      .finishPersonalTransition(anonymous, 't', 'a', 'google')
+      .then((value) => {
+        settled = true;
+        return value;
+      });
+    await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+    read.result = { ...anonymous, transitionId: 't' };
+    read.onsuccess();
+    // Settings read is queued in the same transaction.
+    read.result = { theme: 'dark' };
+    read.onsuccess();
+    expect(put).toHaveBeenCalledWith(
+      { accountId: 'a', generation: 1, transitionId: null },
+      'current'
+    );
+    expect(put).toHaveBeenCalledWith(
+      expect.objectContaining({
+        theme: 'dark',
+        syncEnabled: true,
+        syncProvider: 'google'
+      }),
+      'settings'
+    );
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    tx.oncomplete();
+    expect(await pending).toEqual({ accountId: 'a', generation: 1 });
+  });
+  it('rejects direct account replacement', async () => {
+    const pending = storage.finishPersonalTransition(
+      { accountId: 'a', generation: 1 },
+      't',
+      'b',
+      'google'
+    );
+    const rejected = expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+    read.result = { accountId: 'a', generation: 1, transitionId: 't' };
+    read.onsuccess();
+    expect(put).not.toHaveBeenCalled();
+    expect(tx.abort).toHaveBeenCalled();
+    tx.onabort();
+    await rejected;
+  });
+  it('aborts owner and settings together', async () => {
+    const pending = storage.finishPersonalTransition(anonymous, 't', 'a', 'google');
+    const rejected = expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+    read.result = { ...anonymous, transitionId: 't' };
+    read.onsuccess();
+    tx.onabort();
+    await rejected;
+  });
+  it('rejects an obsolete scope before put', async () => {
+    const pending = storage.deleteRoster('old', anonymous);
+    const rejected = expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+    read.result = { accountId: 'a', generation: 1, transitionId: null };
+    read.onsuccess();
+    expect(put).not.toHaveBeenCalled();
+    expect(tx.abort).toHaveBeenCalled();
+    tx.onabort();
+    await rejected;
+  });
+  it('preserves personal stores during version 12 upgrade', async () => {
+    const clear = vi.fn();
+    const remove = vi.fn();
+    const db = { ...mockDatabase, objectStoreNames: { contains: () => true } };
+    global.indexedDB.open = vi.fn(() => {
+      const request: any = {};
+      queueMicrotask(() => {
+        request.result = db;
+        request.transaction = { objectStore: () => ({ clear, delete: remove }) };
+        request.onupgradeneeded();
+        request.onsuccess();
+      });
+      return request;
+    });
+    db.transaction.mockReturnValue(tx);
+    const pending = storage.getPersonalState();
+    await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+    read.onsuccess();
+    expect(await pending).toEqual({ ...anonymous, transitionId: null });
+    expect(global.indexedDB.open).toHaveBeenCalledWith('depot-offline', 12);
+    expect(clear).toHaveBeenCalledTimes(2); // Only the two public catalog stores.
+    expect(remove).toHaveBeenCalledWith('data-version');
   });
 });

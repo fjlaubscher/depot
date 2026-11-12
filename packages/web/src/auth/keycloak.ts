@@ -1,3 +1,10 @@
+import {
+  changePersonalAccount,
+  initializePersonalSession,
+  getPersonalSession,
+  subscribePersonalSession,
+  isCurrentPersonalScope
+} from '@/data/personal-session';
 import type Keycloak from 'keycloak-js';
 import type { SyncIdentity } from '@depot/core';
 import { offlineStorage } from '@/data/offline-storage';
@@ -9,7 +16,7 @@ export type AuthState = {
   status: AuthStatus;
   enabled: boolean;
   identity: SyncIdentity | null;
-  error: 'login' | 'identity' | 'storage' | 'logout' | null;
+  error: 'login' | 'identity' | 'storage' | 'logout' | 'account' | 'transition' | null;
 };
 const configuration = (() => {
   if (import.meta.env.VITE_SYNC_AUTH_PROVIDER !== 'keycloak') return null;
@@ -61,6 +68,22 @@ let initialization: Promise<void> | undefined;
 let connection: Promise<void> | undefined;
 let generation = 0;
 let request: AbortController | undefined;
+let binding: Promise<void> | undefined;
+let bindingController: AbortController | undefined;
+let localGeneration: number | undefined;
+subscribePersonalSession(() => {
+  const scope = getPersonalSession().scope;
+  if (state.identity && scope?.generation !== localGeneration) {
+    ++generation;
+    request?.abort();
+    sdk?.clearToken();
+    publish({ status: 'disabled', enabled: false, identity: null, error: null });
+  }
+});
+const personalError = (error: unknown): AuthState['error'] => {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  return code === 'account' || code === 'transition' ? code : 'storage';
+};
 
 const bounded = async <T>(operation: Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -134,6 +157,7 @@ async function initializeSdk(silent: boolean, id: number) {
 }
 async function validateIdentity(id: number) {
   const client = sdk!;
+  const scope = getPersonalSession().scope;
   try {
     await bounded(
       client.updateToken(30).then((result) => {
@@ -169,10 +193,17 @@ async function validateIdentity(id: number) {
       !/^[a-f0-9]{64}$/.test(value.accountId)
     )
       throw new Error('Invalid identity');
+    if (!scope || !isCurrentPersonalScope(scope)) {
+      fail(id, 'transition');
+      return;
+    }
     try {
-      await offlineStorage.setSyncEnabled(true, 'keycloak');
-    } catch {
-      fail(id, 'storage');
+      bindingController = new AbortController();
+      binding = changePersonalAccount(value.accountId, 'keycloak', bindingController.signal);
+      await binding;
+      localGeneration = getPersonalSession().scope?.generation;
+    } catch (error) {
+      fail(id, personalError(error));
       return;
     }
     if (current(id))
@@ -191,6 +222,7 @@ export function initializeAuth(): Promise<void> {
     const callback = isAuthCallback();
     const id = generation;
     try {
+      await initializePersonalSession();
       if (!configuration) return;
       const settings = await offlineStorage.getSettings();
       if (!current(id)) return;
@@ -245,6 +277,7 @@ export function connect(): Promise<void> {
 async function stop(logout: boolean) {
   ++generation;
   request?.abort();
+  bindingController?.abort();
   publish({
     status: configuration ? 'disabled' : 'unconfigured',
     enabled: false,
@@ -258,11 +291,13 @@ async function stop(logout: boolean) {
   } catch {
     publish({ error: 'logout' });
   }
-  if (logout) sdk?.clearToken();
+  sdk?.clearToken();
   try {
+    await binding?.catch(() => {});
     await offlineStorage.setSyncEnabled(false);
-  } catch {
-    publish({ error: 'storage' });
+    if (logout) await changePersonalAccount(null);
+  } catch (error) {
+    publish({ error: personalError(error) });
     return;
   }
   if (logoutUrl) {

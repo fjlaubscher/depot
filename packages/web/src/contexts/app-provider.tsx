@@ -1,3 +1,4 @@
+import { PersonalProvider, PersonalBoundary } from './personal/context';
 import type { FC, ReactNode } from 'react';
 import { FactionsProvider } from './factions/context';
 import { SettingsProvider } from './settings/context';
@@ -8,9 +9,13 @@ import { ToastProvider } from './toast/context';
 export const AppProvider: FC<{ children: ReactNode }> = ({ children }) => (
   <FactionsProvider>
     <SettingsProvider>
-      <AuthProvider>
-        <ToastProvider>{children}</ToastProvider>
-      </AuthProvider>
+      <PersonalProvider>
+        <AuthProvider>
+          <PersonalBoundary>
+            <ToastProvider>{children}</ToastProvider>
+          </PersonalBoundary>
+        </AuthProvider>
+      </PersonalProvider>
     </SettingsProvider>
   </FactionsProvider>
 );

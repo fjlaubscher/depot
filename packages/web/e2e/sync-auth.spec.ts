@@ -147,7 +147,10 @@ test('guest, login, Remember Me, expiry, manual reconnect, logout and offline us
   await expect(page.getByTestId('sync-status')).toHaveText('Account connection is disabled.');
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await connected(page);
-  await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await Promise.all([
+    page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
+    page.getByRole('button', { name: 'Disconnect', exact: true }).click()
+  ]);
   const confirm = page.getByRole('button', { name: /logout|log out/i });
   if (await confirm.isVisible()) await confirm.click();
   await expect(page).toHaveURL('http://localhost:8788/settings');

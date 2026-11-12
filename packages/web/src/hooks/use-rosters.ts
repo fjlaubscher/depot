@@ -1,3 +1,5 @@
+import { usePersonalSession } from '@/contexts/personal/context';
+import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import type { depot } from '@depot/core';
 import { offlineStorage } from '@/data/offline-storage';
 import { createRosterDuplicate } from '@depot/core/utils/roster';
@@ -16,29 +18,36 @@ interface UseRosters {
 }
 
 function useRosters(): UseRosters {
+  const { scope } = usePersonalSession();
   const { t } = useTranslation('rosters');
   const { getDatasheet, getFactionManifest } = useFactionsContext();
-  const { data, loading, error, refresh } = useAsync(async () => {
-    const stored = await offlineStorage.getAllRosters();
-    return Promise.all(
-      stored.map((roster) => hydrateRoster(roster, { getDatasheet, getFactionManifest }))
-    );
-  }, [getDatasheet, getFactionManifest]);
+  const { data, loading, error, refresh } = useAsync(
+    () =>
+      runPersonalTask(scope!, async () => {
+        const stored = await offlineStorage.getAllRosters();
+        return Promise.all(
+          stored.map((roster) => hydrateRoster(roster, { getDatasheet, getFactionManifest }))
+        );
+      }),
+    [getDatasheet, getFactionManifest, scope]
+  );
 
-  const deleteRoster = async (rosterId: string) => {
-    await offlineStorage.deleteRoster(rosterId);
-    await refresh();
-  };
-
-  const duplicateRoster = async (roster: depot.Roster, dataVersion?: string | null) => {
-    const duplicatedRoster = createRosterDuplicate(roster, {
-      dataVersion,
-      name: t('copyName', { name: roster.name })
+  const deleteRoster = (rosterId: string) =>
+    runPersonalTask(scope!, async () => {
+      await offlineStorage.deleteRoster(rosterId, scope!);
+      if (isCurrentPersonalScope(scope!)) await refresh();
     });
-    await offlineStorage.saveRoster(duplicatedRoster);
-    await refresh();
-    return duplicatedRoster;
-  };
+
+  const duplicateRoster = (roster: depot.Roster, dataVersion?: string | null) =>
+    runPersonalTask(scope!, async () => {
+      const duplicatedRoster = createRosterDuplicate(roster, {
+        dataVersion,
+        name: t('copyName', { name: roster.name })
+      });
+      await offlineStorage.saveRoster(duplicatedRoster, scope!);
+      await refresh();
+      return duplicatedRoster;
+    });
 
   return {
     rosters: data ?? [],

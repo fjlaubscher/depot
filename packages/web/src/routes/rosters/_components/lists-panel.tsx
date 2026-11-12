@@ -1,3 +1,5 @@
+import { usePersonalSession } from '@/contexts/personal/context';
+import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import React, { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
@@ -27,6 +29,7 @@ interface Props {
 }
 
 const ListsPanel: React.FC<Props> = ({ children }) => {
+  const { scope } = usePersonalSession();
   const { t } = useTranslation('rosters');
   const { rosters, loading, error, deleteRoster, duplicateRoster, refresh } = useRosters();
   const { collections } = useCollections();
@@ -42,36 +45,40 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
   const handleDeleteRoster = async (rosterId: string) => {
     try {
       await deleteRoster(rosterId);
-      showToast({
-        type: 'success',
-        title: t('notifications.deleted'),
-        message: t('notifications.deletedMessage')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'success',
+          title: t('notifications.deleted'),
+          message: t('notifications.deletedMessage')
+        });
     } catch (error) {
       console.error('Failed to delete roster:', error);
-      showToast({
-        type: 'error',
-        title: t('notifications.deleteFailed'),
-        message: t('notifications.deleteError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.deleteFailed'),
+          message: t('notifications.deleteError')
+        });
     }
   };
 
   const handleDuplicateRoster = async (roster: depot.Roster) => {
     try {
       const duplicated = await duplicateRoster(roster, dataVersion ?? roster.dataVersion);
-      showToast({
-        type: 'success',
-        title: t('notifications.duplicated'),
-        message: t('notifications.duplicatedMessage', { name: duplicated.name })
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'success',
+          title: t('notifications.duplicated'),
+          message: t('notifications.duplicatedMessage', { name: duplicated.name })
+        });
     } catch (error) {
       console.error('Failed to duplicate roster:', error);
-      showToast({
-        type: 'error',
-        title: t('notifications.duplicateFailed'),
-        message: t('notifications.duplicateError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.duplicateFailed'),
+          message: t('notifications.duplicateError')
+        });
     }
   };
 
@@ -80,44 +87,49 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
     if (!file) return;
 
     try {
-      const parsed = await readJsonFile<unknown>(file);
-      if (!isExportedRoster(parsed) || parsed.version !== 1) {
-        showToast({
-          type: 'error',
-          title: t('notifications.importFailed'),
-          message: t('notifications.invalidImport')
-        });
-        return;
-      }
+      await runPersonalTask(scope!, async () => {
+        const parsed = await readJsonFile<unknown>(file);
+        if (!isExportedRoster(parsed) || parsed.version !== 1) {
+          isCurrentPersonalScope(scope!) &&
+            showToast({
+              type: 'error',
+              title: t('notifications.importFailed'),
+              message: t('notifications.invalidImport')
+            });
+          return;
+        }
 
-      let imported = remapRosterIds(parsed.roster);
-      let rebindNote: string | null = null;
-      if (dataVersion && imported.dataVersion !== dataVersion) {
-        const result = await refreshRosterDataWithReport({
-          roster: imported,
-          currentDataVersion: dataVersion,
-          getDatasheet,
-          getFactionManifest
-        });
-        imported = result.roster;
-        rebindNote = formatRebindSummaryMessage(result.summary);
-      }
-      await offlineStorage.saveRoster(imported);
-      await refresh();
-      showToast({
-        type: rebindNote ? 'warning' : 'success',
-        title: t('notifications.imported'),
-        message: [t('notifications.importedMessage', { name: imported.name }), rebindNote]
-          .filter(Boolean)
-          .join(' ')
+        let imported = remapRosterIds(parsed.roster);
+        let rebindNote: string | null = null;
+        if (dataVersion && imported.dataVersion !== dataVersion) {
+          const result = await refreshRosterDataWithReport({
+            roster: imported,
+            currentDataVersion: dataVersion,
+            getDatasheet,
+            getFactionManifest
+          });
+          imported = result.roster;
+          rebindNote = formatRebindSummaryMessage(result.summary);
+        }
+        await offlineStorage.saveRoster(imported, scope!);
+        await refresh();
+        isCurrentPersonalScope(scope!) &&
+          showToast({
+            type: rebindNote ? 'warning' : 'success',
+            title: t('notifications.imported'),
+            message: [t('notifications.importedMessage', { name: imported.name }), rebindNote]
+              .filter(Boolean)
+              .join(' ')
+          });
       });
     } catch (err) {
       console.error('Failed to import roster', err);
-      showToast({
-        type: 'error',
-        title: t('notifications.importFailed'),
-        message: t('notifications.importError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.importFailed'),
+          message: t('notifications.importError')
+        });
     }
   };
 

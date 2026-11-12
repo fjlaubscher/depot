@@ -1,3 +1,5 @@
+import { usePersonalSession } from '@/contexts/personal/context';
+import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import { useMemo, useState } from 'react';
 import type { FC } from 'react';
 import { useParams } from 'react-router-dom';
@@ -33,6 +35,7 @@ import StratagemsTab from './_components/stratagems-tab';
 import { useScrollToHash } from '@/hooks/use-scroll-to-hash';
 
 const RosterView: FC = () => {
+  const { scope } = usePersonalSession();
   const { t } = useTranslation('common');
   const { t: rosterT, i18n } = useTranslation('rosters');
   const { state: roster, setRoster } = useRoster();
@@ -97,29 +100,33 @@ const RosterView: FC = () => {
 
     setRefreshingRoster(true);
     try {
-      const result = await refreshRosterDataWithReport({
-        roster,
-        currentDataVersion,
-        getDatasheet,
-        getFactionManifest
-      });
+      await runPersonalTask(scope!, async () => {
+        const result = await refreshRosterDataWithReport({
+          roster,
+          currentDataVersion,
+          getDatasheet,
+          getFactionManifest
+        });
 
-      setRoster(result.roster);
-      const rebindNote = formatRebindSummaryMessage(result.summary);
-      showToast({
-        title: rosterT('notifications.updated'),
-        message: rebindNote
-          ? `${rosterT('notifications.refreshed')} ${rebindNote}`
-          : rosterT('notifications.refreshedWahapedia'),
-        type: rebindNote ? 'warning' : 'success'
+        setRoster(result.roster);
+        const rebindNote = formatRebindSummaryMessage(result.summary);
+        isCurrentPersonalScope(scope!) &&
+          showToast({
+            title: rosterT('notifications.updated'),
+            message: rebindNote
+              ? `${rosterT('notifications.refreshed')} ${rebindNote}`
+              : rosterT('notifications.refreshedWahapedia'),
+            type: rebindNote ? 'warning' : 'success'
+          });
       });
     } catch (error) {
       console.error('Failed to refresh roster data', error);
-      showToast({
-        title: rosterT('notifications.refreshFailed'),
-        message: rosterT('notifications.refreshError'),
-        type: 'error'
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          title: rosterT('notifications.refreshFailed'),
+          message: rosterT('notifications.refreshError'),
+          type: 'error'
+        });
     } finally {
       setRefreshingRoster(false);
     }

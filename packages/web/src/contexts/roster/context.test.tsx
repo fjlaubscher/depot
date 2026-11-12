@@ -1,3 +1,4 @@
+import * as personalRuntime from '@/data/personal-session';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -95,6 +96,18 @@ const TestWrapper = ({ rosterId, children }: { rosterId?: string; children: Reac
   <RosterProvider rosterId={rosterId}>{children}</RosterProvider>
 );
 
+it('does not auto-save an unchanged hydrated roster', async () => {
+  mockOfflineStorage.getRoster.mockResolvedValue(createMockRoster());
+  mockOfflineStorage.saveRoster.mockResolvedValue(undefined);
+  render(
+    <TestWrapper rosterId="existing">
+      <TestComponent />
+    </TestWrapper>
+  );
+  await waitFor(() => expect(screen.getByTestId('roster-name').textContent).not.toBe(''));
+  expect(mockOfflineStorage.saveRoster).not.toHaveBeenCalled();
+});
+
 describe('RosterProvider', () => {
   it('does not write a settled roster again just because the language changes', async () => {
     mockOfflineStorage.getRoster.mockResolvedValue(createMockRoster());
@@ -104,6 +117,8 @@ describe('RosterProvider', () => {
         <TestComponent />
       </TestWrapper>
     );
+    await waitFor(() => expect(screen.getByTestId('roster-name').textContent).not.toBe(''));
+    await act(async () => screen.getByTestId('create-roster').click());
     await waitFor(() => expect(mockOfflineStorage.saveRoster).toHaveBeenCalledTimes(1));
     await act(() => i18n.changeLanguage('fr'));
     expect(mockOfflineStorage.saveRoster).toHaveBeenCalledTimes(1);
@@ -123,6 +138,8 @@ describe('RosterProvider', () => {
         <TestComponent />
       </TestWrapper>
     );
+    await waitFor(() => expect(screen.getByTestId('roster-name').textContent).not.toBe(''));
+    await act(async () => screen.getByTestId('create-roster').click());
     await waitFor(() => expect(mockOfflineStorage.saveRoster).toHaveBeenCalledTimes(1));
     await act(() => i18n.changeLanguage('fr'));
     expect(mockOfflineStorage.saveRoster).toHaveBeenCalledTimes(1);
@@ -295,4 +312,75 @@ describe('RosterProvider', () => {
 
     consoleSpy.mockRestore();
   });
+});
+
+it('saves the same generated unit id that the editor displays', async () => {
+  let editor!: ReturnType<typeof useRoster>;
+  const Capture = () => {
+    editor = useRoster();
+    return null;
+  };
+  mockOfflineStorage.saveRoster.mockResolvedValue(undefined);
+  render(
+    <TestWrapper>
+      <Capture />
+    </TestWrapper>
+  );
+  const roster = createMockRoster();
+  await act(async () => editor.setRoster({ ...roster, units: [] }));
+  const unit = roster.units[0];
+  await act(async () => editor.addUnit(unit.datasheet, unit.modelCost));
+  await waitFor(() =>
+    expect(mockOfflineStorage.saveRoster).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        units: [expect.objectContaining({ id: editor.state.units[0].id })]
+      }),
+      { accountId: null, generation: 0 }
+    )
+  );
+});
+
+it('preserves the latest edit when binding starts before the next render', async () => {
+  let editor!: ReturnType<typeof useRoster>;
+  let flush!: () => Promise<void>;
+  const registration = vi
+    .spyOn(personalRuntime, 'registerPersonalEditor')
+    .mockImplementation((fn) => {
+      flush = fn;
+      return () => {};
+    });
+  const Capture = () => {
+    editor = useRoster();
+    return null;
+  };
+  mockOfflineStorage.saveRoster.mockResolvedValue(undefined);
+  render(
+    <TestWrapper>
+      <Capture />
+    </TestWrapper>
+  );
+  await act(async () => editor.setRoster(createMockRoster()));
+  const save = Promise.withResolvers<void>();
+  mockOfflineStorage.saveRoster.mockReturnValueOnce(save.promise);
+  let finished = false;
+  let drained!: Promise<void>;
+  act(() => {
+    editor.updateRosterDetails({ name: 'Last edit', detachments: [], maxPoints: 2000 });
+    drained = flush().then(() => {
+      finished = true;
+    });
+  });
+  await waitFor(() =>
+    expect(mockOfflineStorage.saveRoster).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'Last edit' }),
+      { accountId: null, generation: 0 }
+    )
+  );
+  expect(finished).toBe(false);
+  await act(async () => {
+    save.resolve();
+    await drained;
+  });
+  expect(finished).toBe(true);
+  registration.mockRestore();
 });
