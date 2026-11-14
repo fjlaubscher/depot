@@ -70,6 +70,11 @@
       "types": "./dist/utils/model-costs.d.ts",
       "import": "./dist/utils/model-costs.js",
       "default": "./dist/utils/model-costs.js"
+    },
+    "./utils/sync": {
+      "types": "./dist/utils/sync.d.ts",
+      "import": "./dist/utils/sync.js",
+      "default": "./dist/utils/sync.js"
     }
   },
   "files": [
