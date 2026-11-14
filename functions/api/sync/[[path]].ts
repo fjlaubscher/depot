@@ -1,4 +1,4 @@
-import { createSyncHandler, type SyncConfig } from '@depot/sync';
+import { createSyncHandler, createS3Store, type SyncConfig, type S3Config } from '@depot/sync';
 
 type Env = Partial<
   Record<
@@ -7,7 +7,13 @@ type Env = Partial<
     | 'SYNC_OIDC_ISSUER'
     | 'SYNC_OIDC_AUDIENCE'
     | 'SYNC_OIDC_JWKS_URL'
-    | 'SYNC_OIDC_ALLOW_LOCAL_HTTP',
+    | 'SYNC_OIDC_ALLOW_LOCAL_HTTP'
+    | 'SYNC_S3_ENDPOINT'
+    | 'SYNC_S3_REGION'
+    | 'SYNC_S3_BUCKET'
+    | 'SYNC_S3_ACCESS_KEY_ID'
+    | 'SYNC_S3_SECRET_ACCESS_KEY'
+    | 'SYNC_S3_ALLOW_LOCAL_HTTP',
     string
   >
 >;
@@ -33,8 +39,24 @@ export async function onRequest({
             jwksUrl: env.SYNC_OIDC_JWKS_URL ?? '',
             allowLocalHttp: env.SYNC_OIDC_ALLOW_LOCAL_HTTP === 'true'
           };
-    const key = JSON.stringify(config);
-    if (cached?.key !== key) cached = { key, handler: createSyncHandler(config) };
+    const storage: S3Config = {
+      endpoint: env.SYNC_S3_ENDPOINT ?? '',
+      region: env.SYNC_S3_REGION ?? '',
+      bucket: env.SYNC_S3_BUCKET ?? '',
+      accessKeyId: env.SYNC_S3_ACCESS_KEY_ID ?? '',
+      secretAccessKey: env.SYNC_S3_SECRET_ACCESS_KEY ?? '',
+      allowLocalHttp: env.SYNC_S3_ALLOW_LOCAL_HTTP === 'true'
+    };
+    const key = JSON.stringify([config, storage]);
+    if (cached?.key !== key) {
+      let store;
+      try {
+        store = createS3Store(storage);
+      } catch {
+        /* Identity remains available without storage. */
+      }
+      cached = { key, handler: createSyncHandler(config, store) };
+    }
     return await cached.handler(request);
   } catch {
     return Response.json(

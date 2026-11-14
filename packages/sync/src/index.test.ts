@@ -47,3 +47,67 @@ it('hides infrastructure failures', async () => {
 it('rejects invalid configuration at creation', () => {
   expect(() => createSyncHandler({ ...config, audience: '' })).toThrow();
 });
+
+it('authenticates before reading the body and isolates two owners', async () => {
+  const get = (await import('vitest')).vi.fn().mockResolvedValue(null);
+  const put = (await import('vitest')).vi.fn().mockResolvedValue('written');
+  const handler = createSyncHandler(config, { get, put });
+  const body = JSON.stringify({
+    schemaVersion: 1,
+    kind: 'roster',
+    edition: 'wh40k11ed',
+    operationId: '12345678-1234-4123-8123-123456789abc',
+    expectedRevision: null,
+    roster: {
+      id: 'r',
+      name: 'R',
+      factionId: 'SM',
+      detachments: [],
+      points: { current: 0, max: 2000 },
+      units: [],
+      enhancements: []
+    }
+  });
+  const unauthorized = new Request('https://app.example/api/sync/rosters/r', {
+    method: 'PUT',
+    body
+  });
+  expect((await handler(unauthorized)).status).toBe(401);
+  expect(unauthorized.bodyUsed).toBe(false);
+  expect(get).not.toHaveBeenCalled();
+  for (const sub of ['alice', 'bob']) {
+    expect(
+      (
+        await handler(
+          new Request('https://app.example/api/sync/rosters/r', {
+            method: 'PUT',
+            body,
+            headers: {
+              Authorization: `Bearer ${await token({ sub })}`,
+              'Content-Type': 'application/json'
+            }
+          })
+        )
+      ).status
+    ).toBe(200);
+  }
+  expect(get.mock.calls.map(([key]) => key)).toEqual([
+    `accounts/${digest(config.issuer, 'alice')}/rosters/r.json`,
+    `accounts/${digest(config.issuer, 'bob')}/rosters/r.json`
+  ]);
+  for (const id of ['%2F', '%252F', 'a/b', '%5C', '..%2Fx']) {
+    expect(
+      (
+        await handler(
+          new Request(`https://app.example/api/sync/rosters/${id}`, {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${await token()}` }
+          })
+        )
+      ).status
+    ).toBe(400);
+  }
+  const method = await handler(new Request('https://app.example/api/sync/rosters/r'));
+  expect(method.status).toBe(405);
+  expect(method.headers.get('allow')).toBe('PUT');
+});
