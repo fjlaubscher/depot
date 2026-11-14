@@ -153,3 +153,28 @@ La déconnexion hors ligne efface les jetons et le souhait local sans quitter Mu
 et signale que la session du fournisseur peut rester ouverte. Après une navigation
 vers Keycloak, une coupure réseau relève de la page du fournisseur : Muster ne peut
 pas observer son résultat, mais reste déconnecté localement au retour.
+
+## Contrat S3 T05
+
+SeaweedFS 4.53 regroupe un master, un filer, un volume et une passerelle S3.
+Le volume `seaweedfs-data` est persistant ; seul le port S3 8333 est publié sur
+la boucle locale. Flags vérifiés dans les sources du tag 4.53.
+L'identité fictive est limitée au bucket `muster-dev`, exclusivement en développement.
+
+Lancer `docker compose -f compose/docker-compose.yaml up -d seaweedfs`, exporter
+les six variables `SYNC_S3_*` de `pages.env.example` dans le terminal de test, puis :
+
+```sh
+SYNC_S3_CONTRACT=true SYNC_S3_INIT_LOCAL=true pnpm --filter @depot/sync exec vitest run src/s3.contract.test.ts
+```
+
+L'option locale explicite initialise uniquement `muster-dev`, accepte son existence
+et n'active jamais le versioning. Le contrat utilise et nettoie ses propres clés uniques.
+Une variable manquante fait échouer le mode explicite. Le redémarrage conserve le
+volume : ne jamais le supprimer pour initialiser le bucket.
+Pour R2, utiliser un bucket privé de validation dédié, sans versioning, un endpoint
+HTTPS, la région `auto` et des secrets hors Git ; omettre `SYNC_S3_INIT_LOCAL`
+et l'exception HTTP. Les variables serveur sont `SYNC_S3_ENDPOINT`, `SYNC_S3_REGION`,
+`SYNC_S3_BUCKET`, `SYNC_S3_ACCESS_KEY_ID`, `SYNC_S3_SECRET_ACCESS_KEY`,
+`SYNC_S3_ALLOW_LOCAL_HTTP`. Ne pas ouvrir les écritures d'un fournisseur ou d'une
+topologie sans réussite de son contrat réel.

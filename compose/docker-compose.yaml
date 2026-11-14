@@ -11,3 +11,15 @@ services:
       - '127.0.0.1:8080:8080'
     volumes:
       - ./keycloak/muster-dev-realm.json:/opt/keycloak/data/import/muster-dev-realm.json:ro
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.53
+    command: server -dir=/data -ip=seaweedfs -filer -s3 -s3.config=/etc/seaweedfs/s3.json -s3.autoCreateBucket=false -master.telemetry=false
+    ports:
+      - '127.0.0.1:8333:8333'
+      - '127.0.0.1:8888:8888' # Filer UI
+    volumes:
+      - seaweedfs-data:/data
+      - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+
+volumes:
+  seaweedfs-data:

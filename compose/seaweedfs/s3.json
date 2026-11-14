@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "muster-development",
+      "credentials": [{ "accessKey": "muster-dev", "secretKey": "muster-dev-only" }],
+      "actions": ["Read:muster-dev", "Write:muster-dev", "List:muster-dev", "Admin:muster-dev"]
+    }
+  ]
+}

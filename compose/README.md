@@ -153,3 +153,28 @@ Signing out offline clears tokens and the local activation preference without le
 Muster, and indicates that the provider session may remain open. After navigating
 to Keycloak, a network outage is handled by the provider page: Muster cannot
 observe its outcome, but remains signed out locally on return.
+
+## T05 S3 contract
+
+SeaweedFS 4.53 runs as a single master, filer, volume and S3 gateway with persistent
+`seaweedfs-data`. Only S3 is published on loopback port 8333. Flags were checked
+against [the 4.53 source](https://github.com/seaweedfs/seaweedfs/blob/4.53/weed/command/server.go).
+The dummy identity is limited to `muster-dev`; do not use it in production.
+
+Start with `docker compose -f compose/docker-compose.yaml up -d seaweedfs`.
+Export the six `SYNC_S3_*` values from `pages.env.example` in your test terminal,
+then run:
+
+```sh
+SYNC_S3_CONTRACT=true SYNC_S3_INIT_LOCAL=true pnpm --filter @depot/sync exec vitest run src/s3.contract.test.ts
+```
+
+The explicit local opt-in creates only `muster-dev`, accepts an already existing
+bucket, and never enables versioning. The contract uses unique keys and deletes
+only its own objects. A missing variable fails explicit contract mode.
+Restarting the container preserves its volume. Never remove the volume to initialize it.
+For R2 use a dedicated private, unversioned test bucket, HTTPS endpoint, region `auto`
+and real credentials outside Git; omit `SYNC_S3_INIT_LOCAL` and the HTTP exception.
+Server-only variables are `SYNC_S3_ENDPOINT`, `SYNC_S3_REGION`, `SYNC_S3_BUCKET`,
+`SYNC_S3_ACCESS_KEY_ID`, `SYNC_S3_SECRET_ACCESS_KEY`, `SYNC_S3_ALLOW_LOCAL_HTTP`.
+Do not enable writes on a provider/topology until its real contract passes.
