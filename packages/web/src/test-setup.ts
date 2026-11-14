@@ -102,6 +102,8 @@ vi.mock('@/data/personal-session', () => {
   return {
     getPersonalSession: () => snapshot,
     subscribePersonalSession: () => () => {},
+    subscribeSyncState: () => () => {},
+    notifySyncState: () => {},
     initializePersonalSession: async () => {},
     isCurrentPersonalScope: () => true,
     runPersonalTask: async (_scope: unknown, work: () => Promise<unknown>) => work(),

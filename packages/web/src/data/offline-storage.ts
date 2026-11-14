@@ -1,3 +1,12 @@
+import { notifySyncState } from './personal-session';
+import { parseRosterBackupRequest } from '@depot/core/utils/sync';
+import {
+  ManualBackupError,
+  type ManualBackupRecord,
+  type SyncAvailability,
+  type ManualBackupAttempt,
+  type ManualBackupSettlement
+} from './sync/types';
 import type { depot } from '@depot/core';
 import { mergeSettingsWithDefaults } from '@/constants/settings';
 import { normalizeDatasheetWargear } from '@depot/core/utils/wargear';
@@ -8,7 +17,7 @@ import type { CachedFaction } from '@/types/offline';
 // Database configuration constants
 const DB_CONFIG = {
   NAME: 'depot-offline',
-  VERSION: 12
+  VERSION: 13
 } as const;
 
 const STORES = {
@@ -19,6 +28,9 @@ const STORES = {
   USER_DATA: 'userData',
   ROSTERS: 'rosters',
   PERSONAL_STATE: 'personalState',
+  SYNC_CONTROL: 'syncControl',
+  SYNC_CYCLES: 'syncCycles',
+  MANUAL_BACKUPS: 'manualBackups',
   COLLECTIONS: 'collections'
 } as const;
 
@@ -120,6 +132,9 @@ class OfflineStorage {
         request.onupgradeneeded = () => {
           const db = request.result;
           const upgradeTransaction = request.transaction;
+          for (const name of [STORES.SYNC_CONTROL, STORES.SYNC_CYCLES, STORES.MANUAL_BACKUPS]) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
 
           // Create or reset faction index store
           if (db.objectStoreNames.contains(STORES.FACTION_INDEX)) {
@@ -234,30 +249,45 @@ class OfflineStorage {
     accountId: string | null,
     provider?: depot.Settings['syncProvider']
   ): Promise<PersonalScope> {
-    return this.personalTransaction([STORES.SETTINGS], (tx, state, done) => {
-      if (!samePersonalScope(state, expected) || state.transitionId !== transitionId)
-        throw new Error('Obsolete personal transition');
-      if (state.accountId && accountId && state.accountId !== accountId)
-        throw new Error('Sign out before using another account');
-      if (accountId && !provider) throw new Error('Missing provider');
-      const scope = {
-        accountId,
-        generation: state.generation + Number(accountId !== state.accountId)
-      };
-      const settings = tx.objectStore(STORES.SETTINGS);
-      const read = settings.get(KEYS.SETTINGS);
-      read.onsuccess = () => {
-        settings.put(
-          mergeSettingsWithDefaults({
-            ...read.result,
-            syncEnabled: accountId !== null,
-            ...(provider ? { syncProvider: provider } : {})
-          }),
-          KEYS.SETTINGS
-        );
-        tx.objectStore(STORES.PERSONAL_STATE).put({ ...scope, transitionId: null }, 'current');
-        done(scope);
-      };
+    return this.personalTransaction<PersonalScope>(
+      [STORES.SETTINGS, STORES.SYNC_CONTROL, STORES.MANUAL_BACKUPS],
+      (tx, state, done) => {
+        if (!samePersonalScope(state, expected) || state.transitionId !== transitionId)
+          throw new Error('Obsolete personal transition');
+        if (state.accountId && accountId && state.accountId !== accountId)
+          throw new Error('Sign out before using another account');
+        if (accountId && !provider) throw new Error('Missing provider');
+        const scope = {
+          accountId,
+          generation: state.generation + Number(accountId !== state.accountId)
+        };
+        const settings = tx.objectStore(STORES.SETTINGS);
+        const read = settings.get(KEYS.SETTINGS);
+        read.onsuccess = () => {
+          if (state.accountId !== accountId || !!read.result?.syncEnabled !== (accountId !== null))
+            this.bumpTransferGeneration(tx);
+          if (state.accountId && state.accountId !== accountId)
+            tx.objectStore(STORES.MANUAL_BACKUPS).delete(
+              IDBKeyRange.bound(
+                [state.accountId, state.generation, ''],
+                [state.accountId, state.generation, '\uffff']
+              )
+            );
+          settings.put(
+            mergeSettingsWithDefaults({
+              ...read.result,
+              syncEnabled: accountId !== null,
+              ...(provider ? { syncProvider: provider } : {})
+            }),
+            KEYS.SETTINGS
+          );
+          tx.objectStore(STORES.PERSONAL_STATE).put({ ...scope, transitionId: null }, 'current');
+          done(scope);
+        };
+      }
+    ).then((scope) => {
+      notifySyncState();
+      return scope;
     });
   }
 
@@ -276,6 +306,196 @@ class OfflineStorage {
     return this.personalTransaction([store], (tx, state, done) => {
       if (!samePersonalScope(state, expected)) throw new Error('Obsolete personal scope');
       work(tx.objectStore(store), done);
+    });
+  }
+
+  private bumpTransferGeneration(tx: IDBTransaction): void {
+    const store = tx.objectStore(STORES.SYNC_CONTROL);
+    const read = store.get('current');
+    read.onsuccess = () =>
+      store.put({ transferGeneration: (read.result?.transferGeneration ?? 0) + 1 }, 'current');
+  }
+
+  private async syncTransaction<T>(
+    expected: PersonalScope,
+    work: (tx: IDBTransaction, transferGeneration: number) => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    try {
+      const db = await this.getDB();
+      signal?.throwIfAborted();
+      return await new Promise<T>((resolve, reject) => {
+        const tx = db.transaction(
+          [
+            STORES.PERSONAL_STATE,
+            STORES.SETTINGS,
+            STORES.SYNC_CONTROL,
+            STORES.SYNC_CYCLES,
+            STORES.MANUAL_BACKUPS
+          ],
+          'readwrite'
+        );
+        let result: T;
+        let failure: unknown;
+        const abort = () => {
+          try {
+            tx.abort();
+          } catch {
+            /* A committed transaction stays committed. */
+          }
+        };
+        const cleanup = () => signal?.removeEventListener('abort', abort);
+        tx.oncomplete = () => {
+          cleanup();
+          resolve(result);
+        };
+        tx.onerror = tx.onabort = () => {
+          cleanup();
+          reject(failure ?? new ManualBackupError('storage'));
+        };
+        signal?.addEventListener('abort', abort, { once: true });
+        void (async () => {
+          const [state, settings, control] = await Promise.all([
+            req(tx.objectStore(STORES.PERSONAL_STATE).get('current')),
+            req(tx.objectStore(STORES.SETTINGS).get(KEYS.SETTINGS)),
+            req(tx.objectStore(STORES.SYNC_CONTROL).get('current'))
+          ]);
+          if (
+            !expected.accountId ||
+            !state ||
+            state.transitionId ||
+            !samePersonalScope(state, expected)
+          )
+            throw new ManualBackupError('scope');
+          if (!settings?.syncEnabled) throw new ManualBackupError('disabled');
+          result = await work(tx, control?.transferGeneration ?? 0);
+        })().catch((error) => {
+          failure = error;
+          abort();
+        });
+      });
+    } catch (error) {
+      throw error instanceof ManualBackupError ? error : new ManualBackupError('storage');
+    }
+  }
+
+  async getManualBackup(id: string, expected: PersonalScope): Promise<ManualBackupRecord | null> {
+    return this.syncTransaction(
+      expected,
+      async (tx) =>
+        (await req(
+          tx.objectStore(STORES.MANUAL_BACKUPS).get([expected.accountId!, expected.generation, id])
+        )) ?? null
+    );
+  }
+
+  private availability(
+    cycle: { day: string; count: number; last: number } | undefined,
+    transferGeneration: number,
+    nowMs: number
+  ): SyncAvailability {
+    if (!Number.isFinite(nowMs)) throw new ManualBackupError('storage');
+    const today = new Date(nowMs).toISOString().slice(0, 10);
+    const count = cycle && today <= cycle.day ? cycle.count : 0;
+    const remaining = Math.max(0, 5 - count);
+    const nextDay = cycle ? Date.parse(cycle.day + 'T00:00:00.000Z') + 86400000 : 0;
+    return {
+      transferGeneration,
+      remaining,
+      nextAllowedAt: Math.max(cycle ? cycle.last + 1200000 : 0, remaining ? 0 : nextDay)
+    };
+  }
+
+  async getSyncAvailability(expected: PersonalScope, nowMs: number): Promise<SyncAvailability> {
+    return this.syncTransaction(expected, async (tx, generation) =>
+      this.availability(
+        await req(tx.objectStore(STORES.SYNC_CYCLES).get(expected.accountId!)),
+        generation,
+        nowMs
+      )
+    );
+  }
+
+  async prepareManualBackup(
+    id: string,
+    body: string,
+    expected: PersonalScope,
+    nowMs: number
+  ): Promise<ManualBackupAttempt> {
+    return this.syncTransaction(expected, async (tx, generation) => {
+      const backups = tx.objectStore(STORES.MANUAL_BACKUPS);
+      const cycles = tx.objectStore(STORES.SYNC_CYCLES);
+      const key = [expected.accountId!, expected.generation, id];
+      const [record, cycle] = await Promise.all([
+        req(backups.get(key)),
+        req(cycles.get(expected.accountId!))
+      ]);
+      const current: ManualBackupRecord = record ?? {
+        revision: null,
+        pending: null,
+        blocked: false
+      };
+      if (current.blocked) throw new ManualBackupError('conflict');
+      const bytes = current.pending?.body ?? body;
+      const request = parseRosterBackupRequest(JSON.parse(bytes));
+      if (
+        request.roster.id !== id ||
+        request.expectedRevision !== current.revision ||
+        (current.pending && request.operationId !== current.pending.operationId)
+      )
+        throw new ManualBackupError('stale_base');
+      const available = this.availability(cycle, generation, nowMs);
+      if (!available.remaining || nowMs < available.nextAllowedAt)
+        throw new ManualBackupError('limit');
+      const today = new Date(nowMs).toISOString().slice(0, 10);
+      cycles.put({ day: today, count: 6 - available.remaining, last: nowMs }, expected.accountId!);
+      backups.put({ ...current, pending: { operationId: request.operationId, body: bytes } }, key);
+      return {
+        scope: expected,
+        transferGeneration: generation,
+        id,
+        operationId: request.operationId,
+        body: bytes
+      };
+    }).then((attempt) => {
+      notifySyncState();
+      return attempt;
+    });
+  }
+
+  async settleManualBackup(
+    attempt: ManualBackupAttempt,
+    result: ManualBackupSettlement,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted();
+    return this.syncTransaction(
+      attempt.scope,
+      async (tx, generation) => {
+        const store = tx.objectStore(STORES.MANUAL_BACKUPS);
+        const key = [attempt.scope.accountId!, attempt.scope.generation, attempt.id];
+        const current: ManualBackupRecord | undefined = await req(store.get(key));
+        if (
+          generation !== attempt.transferGeneration ||
+          current?.pending?.operationId !== attempt.operationId ||
+          current.pending.body !== attempt.body
+        )
+          throw new ManualBackupError('scope');
+        if (result.kind === 'confirmed' && result.revision !== attempt.operationId)
+          throw new ManualBackupError('stale_base');
+        store.put(
+          {
+            revision: result.kind === 'confirmed' ? result.revision : current.revision,
+            pending: null,
+            blocked: result.kind === 'conflict'
+          },
+          key
+        );
+      },
+      signal
+    ).then(() => {
+      notifySyncState();
     });
   }
 
@@ -426,13 +646,20 @@ class OfflineStorage {
   async setSyncEnabled(enabled: boolean, provider?: depot.Settings['syncProvider']): Promise<void> {
     const db = await this.getDB();
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction([STORES.SETTINGS], 'readwrite');
-      transaction.oncomplete = () => resolve();
+      const transaction = db.transaction(
+        [STORES.PERSONAL_STATE, STORES.SETTINGS, STORES.SYNC_CONTROL],
+        'readwrite'
+      );
+      transaction.oncomplete = () => {
+        notifySyncState();
+        resolve();
+      };
       transaction.onerror = transaction.onabort = () =>
         reject(transaction.error ?? new Error('Settings transaction aborted'));
       const store = transaction.objectStore(STORES.SETTINGS);
       const read = store.get(KEYS.SETTINGS);
       read.onsuccess = () => {
+        if (!!read.result?.syncEnabled !== enabled) this.bumpTransferGeneration(transaction);
         store.put(
           mergeSettingsWithDefaults({
             ...read.result,

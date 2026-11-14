@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
+  getSyncAvailability: vi.fn(),
   setSyncEnabled: vi.fn(),
   changePersonalAccount: vi.fn(),
   fetch: vi.fn(),
@@ -16,6 +17,7 @@ const local = vi.hoisted(() => ({
   listener: undefined as (() => void) | undefined
 }));
 vi.mock('@/data/personal-session', () => ({
+  subscribeSyncState: () => () => {},
   initializePersonalSession: async () => {},
   getPersonalSession: () => ({ scope: local.scope }),
   isCurrentPersonalScope: (scope: { generation: number }) =>
@@ -362,4 +364,46 @@ it('does not restore binding after a late identity response from an earlier gene
   await pending;
   expect(mocks.changePersonalAccount).not.toHaveBeenCalled();
   expect(auth.getAuthState().identity).toBeNull();
+});
+
+it('blocks_disabled_expired_or_other_scope', async () => {
+  await expect(
+    auth.withSyncSession(
+      {
+        scope: { accountId: identity.accountId, generation: 0 },
+        transferGeneration: 0,
+        id: 'r',
+        operationId: 'op',
+        body: '{}'
+      },
+      async (session) => session.putRoster('r', '{}'),
+      new AbortController().signal
+    )
+  ).rejects.toThrow();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+it('cancels_inflight_and_pending_commit_on_invalidation', async () => {
+  await start();
+  await receive();
+  local.scope = { accountId: identity.accountId, generation: 0 };
+  mocks.getSyncAvailability.mockResolvedValue({ transferGeneration: 0 });
+  let sessionSignal!: AbortSignal;
+  let release!: () => void;
+  const pending = auth.withSyncSession(
+    { scope: local.scope, transferGeneration: 0, id: 'r', operationId: 'op', body: '{}' },
+    async (session) => {
+      sessionSignal = session.signal;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      session.signal.throwIfAborted();
+    },
+    new AbortController().signal
+  );
+  const rejected = expect(pending).rejects.toBeDefined();
+  await vi.waitFor(() => expect(sessionSignal).toBeDefined());
+  await auth.disable();
+  expect(sessionSignal.aborted).toBe(true);
+  release();
+  await rejected;
 });

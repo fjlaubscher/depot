@@ -1,3 +1,5 @@
+import { useAuthContext } from '@/contexts/auth/context';
+import { useManualBackup } from '@/hooks/use-manual-backup';
 import { usePersonalSession } from '@/contexts/personal/context';
 import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import { useMemo, useState } from 'react';
@@ -38,7 +40,27 @@ const RosterView: FC = () => {
   const { scope } = usePersonalSession();
   const { t } = useTranslation('common');
   const { t: rosterT, i18n } = useTranslation('rosters');
-  const { state: roster, setRoster } = useRoster();
+  const { state: roster, setRoster, flushRoster } = useRoster();
+  const auth = useAuthContext();
+  const backup = useManualBackup(roster.id, flushRoster);
+  const limited =
+    !!backup.availability &&
+    (backup.availability.remaining === 0 || Date.now() < backup.availability.nextAllowedAt);
+  const backupStatus = backup.busy
+    ? backup.replaying
+      ? 'checking'
+      : 'busy'
+    : auth.status !== 'connected'
+      ? 'connection_required'
+      : !backup.online
+        ? 'offline'
+        : backup.error
+          ? backup.error === 'conflict'
+            ? 'conflict'
+            : backup.error === 'limit'
+              ? 'limit'
+              : 'invalid'
+          : (backup.result?.status ?? (limited ? 'limit' : null));
   const { showToast } = useToast();
   const navigate = useNavigate();
   const { settings } = useSettingsContext();
@@ -231,15 +253,72 @@ const RosterView: FC = () => {
         }
       ]}
       footer={
-        <Button
-          variant="secondary"
-          fullWidth
-          onClick={handleExportJson}
-          data-testid="export-button"
-        >
-          <Download size={16} />
-          {rosterT('pages.export')}
-        </Button>
+        <div className="flex flex-col gap-2">
+          {auth.enabled && auth.status !== 'unconfigured' && (
+            <>
+              <Button
+                variant="secondary"
+                fullWidth
+                data-testid="backup-roster-button"
+                disabled={
+                  backup.busy ||
+                  !backup.online ||
+                  limited ||
+                  backup.result?.status === 'conflict' ||
+                  auth.status !== 'connected' ||
+                  !backup.availability
+                }
+                onClick={() => void backup.save()}
+                aria-describedby="roster-backup-status"
+              >
+                {rosterT(
+                  backup.busy
+                    ? backup.replaying
+                      ? 'backup.checking'
+                      : 'backup.busy'
+                    : 'backup.save'
+                )}
+              </Button>
+              <div
+                id="roster-backup-status"
+                role="status"
+                aria-live="polite"
+                className="flex flex-col gap-1 text-sm text-muted"
+              >
+                {backupStatus && <p>{rosterT(`backup.${backupStatus}`)}</p>}
+                {backup.availability && (
+                  <p>
+                    {rosterT('backup.remaining', { count: backup.availability.remaining })}
+                    {backup.availability.nextAllowedAt > Date.now() && (
+                      <>
+                        {' '}
+                        {rosterT('backup.next', {
+                          date: new Date(backup.availability.nextAllowedAt).toLocaleString(
+                            i18n.resolvedLanguage
+                          )
+                        })}
+                      </>
+                    )}
+                  </p>
+                )}
+                {auth.status !== 'connected' && (
+                  <Link to="/settings" className="text-foreground underline focus-ring-primary">
+                    {rosterT('backup.settings')}
+                  </Link>
+                )}
+              </div>
+            </>
+          )}
+          <Button
+            variant="secondary"
+            fullWidth
+            onClick={handleExportJson}
+            data-testid="export-button"
+          >
+            <Download size={16} />
+            {rosterT('pages.export')}
+          </Button>
+        </div>
       }
     >
       <div className="flex flex-col gap-3">

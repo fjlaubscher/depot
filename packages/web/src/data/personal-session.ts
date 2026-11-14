@@ -16,6 +16,17 @@ type Snapshot = Readonly<{
 }>;
 let snapshot: Snapshot = { status: 'loading', scope: null, error: null };
 const listeners = new Set<() => void>();
+const syncListeners = new Set<() => void>();
+export const subscribeSyncState = (listener: () => void) => {
+  syncListeners.add(listener);
+  return () => {
+    syncListeners.delete(listener);
+  };
+};
+export function notifySyncState() {
+  syncListeners.forEach((listener) => listener());
+  channel?.postMessage('sync');
+}
 const tasks = new Set<Promise<unknown>>();
 const editors = new Set<() => Promise<void>>();
 let initialization: Promise<void> | undefined;
@@ -138,6 +149,7 @@ export function initializePersonalSession(): Promise<void> {
       listening = true;
       channel = new BroadcastChannel('depot-personal');
       channel.addEventListener('message', (event) => {
+        if (event.data === 'sync') syncListeners.forEach((listener) => listener());
         if (event.data === 'pause') void pause().catch(() => {});
         if (event.data === 'resume') void reconcile().catch(() => {});
       });

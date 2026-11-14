@@ -197,5 +197,21 @@
     "unitSaveFailed": "Échec de l’enregistrement",
     "unitSaveError": "Impossible d’enregistrer les modifications de l’unité. Veuillez réessayer."
   },
-  "copyName": "{{name}} (Copie)"
+  "copyName": "{{name}} (Copie)",
+  "backup": {
+    "save": "Sauvegarder sur le serveur",
+    "busy": "Sauvegarde en cours…",
+    "checking": "Vérification de la sauvegarde…",
+    "confirmed": "La version envoyée est sauvegardée sur le serveur.",
+    "rejected": "La sauvegarde a été refusée. Votre liste locale est conservée. Vérifiez son contenu avant de réessayer.",
+    "conflict": "Une sauvegarde existe déjà ou a changé sur un autre appareil. Votre liste locale est conservée.",
+    "uncertain": "La sauvegarde n’a pas pu être confirmée. Réessayez pour vérifier son état.",
+    "connection_required": "Une connexion est nécessaire pour sauvegarder sur le serveur.",
+    "offline": "Hors ligne. Votre liste reste enregistrée sur cet appareil. Aucun envoi ne sera déclenché automatiquement.",
+    "limit": "La limite de sauvegarde est atteinte.",
+    "invalid": "La sauvegarde est impossible : vérifiez la liste et le stockage local. Votre travail local et son export restent disponibles.",
+    "remaining": "Cycles restants : {{count}}.",
+    "next": "Prochain essai possible : {{date}}.",
+    "settings": "Ouvrir les paramètres"
+  }
 }

@@ -967,7 +967,7 @@ describe('personal state transactions', () => {
     tx.onabort();
     await rejected;
   });
-  it('preserves personal stores during version 12 upgrade', async () => {
+  it('preserves personal stores during version 13 upgrade', async () => {
     const clear = vi.fn();
     const remove = vi.fn();
     const db = { ...mockDatabase, objectStoreNames: { contains: () => true } };
@@ -986,8 +986,97 @@ describe('personal state transactions', () => {
     await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
     read.onsuccess();
     expect(await pending).toEqual({ ...anonymous, transitionId: null });
-    expect(global.indexedDB.open).toHaveBeenCalledWith('depot-offline', 12);
+    expect(global.indexedDB.open).toHaveBeenCalledWith('depot-offline', 13);
     expect(clear).toHaveBeenCalledTimes(2); // Only the two public catalog stores.
     expect(remove).toHaveBeenCalledWith('data-version');
+  });
+});
+
+describe('manual backup commit boundary', () => {
+  const scope = { accountId: 'a', generation: 1 };
+  const operationId = '12345678-1234-4123-8123-123456789abc';
+  const body = JSON.stringify({
+    schemaVersion: 1,
+    kind: 'roster',
+    edition: 'wh40k11ed',
+    operationId,
+    expectedRevision: null,
+    roster: {
+      id: 'r',
+      name: 'R',
+      factionId: 'SM',
+      detachments: [],
+      units: [],
+      enhancements: [],
+      points: { current: 0, max: 2000 }
+    }
+  });
+  let storage: typeof offlineStorage;
+  let tx: any;
+  let writes: any[];
+  beforeEach(async () => {
+    vi.resetModules();
+    storage = (await import('./offline-storage')).offlineStorage;
+    writes = [];
+    tx = {
+      objectStore: (store: string) => ({
+        get: () => {
+          const request: any = {};
+          queueMicrotask(() => {
+            request.result =
+              store === 'personalState'
+                ? { ...scope, transitionId: null }
+                : store === 'settings'
+                  ? { syncEnabled: true }
+                  : undefined;
+            request.onsuccess?.();
+          });
+          return request;
+        },
+        put: (value: unknown, key: unknown) => {
+          writes.push({ store, value, key });
+          return {};
+        }
+      }),
+      abort: vi.fn(() => queueMicrotask(() => tx.onabort?.()))
+    };
+    global.indexedDB = {
+      open: () => {
+        const request: any = {};
+        queueMicrotask(() => {
+          request.result = { transaction: () => tx };
+          request.onsuccess();
+        });
+        return request;
+      }
+    } as any;
+  });
+  it('admission_requires_commit_and_aborts_without_confirmation', async () => {
+    let resolved = false;
+    const pending = storage.prepareManualBackup('r', body, scope, Date.now()).then((v) => {
+      resolved = true;
+      return v;
+    });
+    await vi.waitFor(() => expect(writes.length).toBe(2));
+    expect(resolved).toBe(false);
+    tx.oncomplete();
+    expect((await pending).operationId).toBe(operationId);
+    const aborted = storage.prepareManualBackup('r', body, scope, Date.now());
+    const rejected = expect(aborted).rejects.toMatchObject({ code: 'storage' });
+    await vi.waitFor(() => expect(writes.length).toBe(4));
+    tx.onabort();
+    await rejected;
+  });
+  it('does_not_start_settlement_with_an_aborted_signal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      storage.settleManualBackup(
+        { scope, transferGeneration: 0, id: 'r', operationId, body },
+        { kind: 'confirmed', revision: operationId },
+        controller.signal
+      )
+    ).rejects.toBeDefined();
+    expect(writes).toHaveLength(0);
   });
 });

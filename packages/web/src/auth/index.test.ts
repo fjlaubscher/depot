@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => {
     initializeAuth: vi.fn(),
     connect: vi.fn(),
     disable: vi.fn(),
+    withSyncSession: vi.fn(),
     disconnect: vi.fn()
   });
   return { keycloak: { ...client(), isAuthCallback: vi.fn() }, google: client() };

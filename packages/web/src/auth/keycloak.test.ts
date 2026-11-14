@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   },
   construct: vi.fn(),
   getSettings: vi.fn(),
+  getSyncAvailability: vi.fn(),
   setSyncEnabled: vi.fn(),
   changePersonalAccount: vi.fn(),
   fetch: vi.fn()
@@ -30,6 +31,7 @@ const local = vi.hoisted(() => ({
   listener: undefined as (() => void) | undefined
 }));
 vi.mock('@/data/personal-session', () => ({
+  subscribeSyncState: () => () => {},
   initializePersonalSession: async () => {},
   getPersonalSession: () => ({ scope: local.scope }),
   isCurrentPersonalScope: (scope: { generation: number }) =>
@@ -408,4 +410,59 @@ it('does not restore binding after a late identity response from an earlier gene
   await pending;
   expect(mocks.changePersonalAccount).not.toHaveBeenCalled();
   expect(auth.getAuthState().identity).toBeNull();
+});
+
+it('blocks_disabled_expired_or_other_scope', async () => {
+  const attempt = {
+    scope: { accountId: identity.accountId, generation: 0 },
+    transferGeneration: 0,
+    id: 'r',
+    operationId: 'op',
+    body: '{}'
+  };
+  await expect(
+    auth.withSyncSession(
+      attempt,
+      async (session) => session.putRoster('r', '{}'),
+      new AbortController().signal
+    )
+  ).rejects.toThrow();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+it('cancels_inflight_and_pending_commit_on_invalidation', async () => {
+  await auth.connect();
+  local.scope = { accountId: identity.accountId, generation: 0 };
+  mocks.getSyncAvailability.mockResolvedValue({ transferGeneration: 0 });
+  let sessionSignal!: AbortSignal;
+  let release!: () => void;
+  const pending = auth.withSyncSession(
+    { scope: local.scope, transferGeneration: 0, id: 'r', operationId: 'op', body: '{}' },
+    async (session) => {
+      sessionSignal = session.signal;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      session.signal.throwIfAborted();
+    },
+    new AbortController().signal
+  );
+  const rejected = expect(pending).rejects.toBeDefined();
+  await vi.waitFor(() => expect(sessionSignal).toBeDefined());
+  await auth.disable();
+  expect(sessionSignal.aborted).toBe(true);
+  release();
+  await rejected;
+});
+it('leaves_proxy_401_for_contract_validation', async () => {
+  await auth.connect();
+  local.scope = { accountId: identity.accountId, generation: 0 };
+  mocks.getSyncAvailability.mockResolvedValue({ transferGeneration: 0 });
+  mocks.fetch.mockResolvedValue(new Response('<html>proxy</html>', { status: 401 }));
+  const response = await auth.withSyncSession(
+    { scope: local.scope, transferGeneration: 0, id: 'r', operationId: 'op', body: '{}' },
+    (session) => session.putRoster('r', '{}'),
+    new AbortController().signal
+  );
+  expect(response.status).toBe(401);
+  expect(auth.getAuthState().status).toBe('connected');
 });

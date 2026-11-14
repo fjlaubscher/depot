@@ -1,4 +1,6 @@
+import type { ManualBackupAttempt } from '@/data/sync/types';
 import {
+  subscribeSyncState,
   changePersonalAccount,
   initializePersonalSession,
   getPersonalSession,
@@ -6,7 +8,7 @@ import {
   isCurrentPersonalScope
 } from '@/data/personal-session';
 import { offlineStorage } from '@/data/offline-storage';
-import type { AuthState } from './keycloak';
+import type { AuthState, PrivateSyncSession } from './keycloak';
 
 type GoogleIdentity = {
   initialize(options: {
@@ -51,6 +53,11 @@ let sdk: Promise<GoogleIdentity> | undefined;
 let initialization: Promise<void> | undefined;
 let connection: Promise<void> | undefined;
 let generation = 0;
+const transfers = new Set<AbortController>();
+const abortTransfers = () => {
+  transfers.forEach((controller) => controller.abort());
+};
+let privateProof: { value: string; expiresAt: number } | undefined;
 let manual = false;
 let buttonMounts = 0;
 let committing = false;
@@ -60,6 +67,8 @@ let binding: Promise<void> | undefined;
 let bindingController: AbortController | undefined;
 let localGeneration: number | undefined;
 subscribePersonalSession(() => {
+  if (getPersonalSession().status === 'pausing' || getPersonalSession().status === 'error')
+    abortTransfers();
   const scope = getPersonalSession().scope;
   if (state.identity && scope?.generation !== localGeneration) {
     invalidate();
@@ -96,7 +105,9 @@ function loadSdk() {
   return sdk;
 }
 function invalidate() {
+  privateProof = undefined;
   ++generation;
+  abortTransfers();
   manual = false;
   buttonMounts = 0;
   committing = false;
@@ -210,6 +221,7 @@ async function begin(automatic: boolean) {
             fail(id, 'login');
             return;
           }
+          privateProof = { value: proof, expiresAt: payload.exp * 1000 };
           publish({ status: 'connected', identity: { accountId: value.accountId }, error: null });
           timer = setTimeout(
             () => fail(id, 'login'),
@@ -322,4 +334,89 @@ export function renderGoogleButton(container: HTMLElement): () => void {
           });
     });
   };
+}
+
+export async function withSyncSession<T>(
+  attempt: ManualBackupAttempt,
+  work: (session: PrivateSyncSession) => Promise<T>,
+  signal: AbortSignal
+): Promise<T> {
+  const id = generation;
+  const controller = new AbortController();
+  const combined = AbortSignal.any([signal, controller.signal]);
+  const check = () => {
+    combined.throwIfAborted();
+    if (
+      id !== generation ||
+      !state.enabled ||
+      state.status !== 'connected' ||
+      state.identity?.accountId !== attempt.scope.accountId ||
+      !isCurrentPersonalScope(attempt.scope)
+    )
+      throw new Error('connection_required');
+  };
+  const persistent = async () => {
+    check();
+    const available = await offlineStorage.getSyncAvailability(attempt.scope, Date.now());
+    if (available.transferGeneration !== attempt.transferGeneration)
+      throw new Error('connection_required');
+    check();
+  };
+  const unsubscribe = subscribeSyncState(() => {
+    void persistent().catch(() => controller.abort());
+  });
+  transfers.add(controller);
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await persistent();
+    if (!privateProof || privateProof.expiresAt <= Date.now()) {
+      fail(id, 'login');
+      throw new Error('connection_required');
+    }
+    expiry = setTimeout(() => controller.abort(), Math.max(0, privateProof.expiresAt - Date.now()));
+    check();
+    let used = false;
+    const value = await work({
+      signal: combined,
+      requireConnection: () => {
+        check();
+        fail(id, 'identity');
+        throw new Error('connection_required');
+      },
+      putRoster: async (rosterId, body) => {
+        if (
+          used ||
+          rosterId !== attempt.id ||
+          body !== attempt.body ||
+          !/^[A-Za-z0-9_-]{1,128}$/.test(rosterId)
+        )
+          throw new Error('Invalid transfer');
+        used = true;
+        await persistent();
+        const credential = privateProof?.value;
+        if (!credential || privateProof!.expiresAt <= Date.now()) {
+          fail(id, 'login');
+          throw new Error('connection_required');
+        }
+        check();
+        const response = await fetch(`/api/sync/rosters/${rosterId}`, {
+          method: 'PUT',
+          body,
+          cache: 'no-store',
+          credentials: 'omit',
+          redirect: 'error',
+          signal: combined,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential}` }
+        });
+        check();
+        return response;
+      }
+    });
+    check();
+    return value;
+  } finally {
+    clearTimeout(expiry);
+    unsubscribe();
+    transfers.delete(controller);
+  }
 }

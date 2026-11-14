@@ -13,9 +13,11 @@ vi.mock('@/components/layout', () => ({
   default: ({
     children,
     heading,
-    actions
+    actions,
+    footer
   }: {
     children: ReactNode;
+    footer?: ReactNode;
     heading?: { title: string; subtitle?: string; meta?: ReactNode };
     actions?: Action[];
   }) => (
@@ -28,6 +30,7 @@ vi.mock('@/components/layout', () => ({
         </button>
       ))}
       {children}
+      {footer}
     </div>
   )
 }));
@@ -159,3 +162,56 @@ describe('RosterPage', () => {
     expect(screen.queryByTestId('roster-collection-link')).not.toBeInTheDocument();
   });
 });
+
+const backupState = vi.hoisted(() => ({
+  busy: false,
+  result: null as { status: string } | null,
+  error: null as string | null,
+  availability: { remaining: 4, nextAllowedAt: 0 },
+  replaying: false,
+  online: true,
+  save: vi.fn()
+}));
+const backupAuth = vi.hoisted(() => ({ enabled: false, status: 'connected' }));
+vi.mock('@/hooks/use-manual-backup', () => ({ useManualBackup: () => backupState }));
+vi.mock('@/contexts/auth/context', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/contexts/auth/context')>()),
+  useAuthContext: () => backupAuth
+}));
+it('manual backup is explicit, guarded and leaves export available', async () => {
+  backupAuth.enabled = true;
+  render(<RosterPage />, { wrapper: TestWrapper });
+  const button = screen.getByTestId('backup-roster-button');
+  fireEvent.click(button);
+  expect(backupState.save).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId('export-button')).toBeEnabled();
+  backupAuth.enabled = false;
+});
+it('keeps server backup hidden in local-only mode', () => {
+  backupAuth.enabled = false;
+  render(<RosterPage />, { wrapper: TestWrapper });
+  expect(screen.queryByTestId('backup-roster-button')).not.toBeInTheDocument();
+  expect(screen.getByTestId('export-button')).toBeEnabled();
+});
+
+it.each(['confirmed', 'uncertain', 'conflict', 'connection_required'] as const)(
+  'explains %s while keeping export available',
+  (status) => {
+    backupAuth.enabled = true;
+    backupAuth.status = status === 'connection_required' ? 'required' : 'connected';
+    backupState.result = { status };
+    render(<RosterPage />, { wrapper: TestWrapper });
+    expect(screen.getByRole('status').textContent).not.toMatch(/synchroni[sz]/i);
+    expect(screen.getByTestId('export-button')).toBeEnabled();
+    if (status === 'conflict' || status === 'connection_required')
+      expect(screen.getByTestId('backup-roster-button')).toBeDisabled();
+    if (status === 'connection_required')
+      expect(screen.getByRole('link', { name: 'Open settings' })).toHaveAttribute(
+        'href',
+        '/settings'
+      );
+    backupAuth.enabled = false;
+    backupAuth.status = 'connected';
+    backupState.result = null;
+  }
+);

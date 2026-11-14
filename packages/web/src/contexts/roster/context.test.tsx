@@ -384,3 +384,32 @@ it('preserves the latest edit when binding starts before the next render', async
   expect(finished).toBe(true);
   registration.mockRestore();
 });
+
+it('flushRoster waits for the current save and propagates its failure without resaving', async () => {
+  let api!: ReturnType<typeof useRoster>;
+  const Capture = () => {
+    api = useRoster();
+    return null;
+  };
+  let rejectSave!: (error: Error) => void;
+  mockOfflineStorage.saveRoster.mockImplementation(
+    () =>
+      new Promise<void>((_, reject) => {
+        rejectSave = reject;
+      })
+  );
+  render(
+    <TestWrapper>
+      <Capture />
+    </TestWrapper>
+  );
+  act(() => api.setRoster(createMockRoster()));
+  await waitFor(() => expect(mockOfflineStorage.saveRoster).toHaveBeenCalled());
+  const pending = api.flushRoster();
+  const rejected = expect(pending).rejects.toThrow('disk');
+  await act(async () => {
+    rejectSave(Error('disk'));
+    await rejected;
+  });
+  expect(mockOfflineStorage.saveRoster).toHaveBeenCalledTimes(1);
+});

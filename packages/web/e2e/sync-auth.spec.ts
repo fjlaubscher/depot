@@ -6,9 +6,7 @@ test.skip(
 );
 test.use({ trace: 'off', video: 'off', screenshot: 'off', locale: 'en-GB' });
 const connected = (page: Page) =>
-  expect(page.getByTestId('sync-status')).toHaveText(
-    'Connected. Data transfer is not available yet.'
-  );
+  expect(page.getByTestId('sync-status')).toHaveText('Connected. Back up a roster from its page.');
 async function login(page: Page) {
   await page.getByRole('button', { name: 'Connect', exact: true }).focus();
   await page.keyboard.press('Enter');

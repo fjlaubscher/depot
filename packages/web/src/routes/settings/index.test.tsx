@@ -325,8 +325,8 @@ describe('Settings authentication', () => {
           expect(
             screen.getByText(
               language === 'fr'
-                ? "Connecté. Le transfert de données n'est pas encore disponible."
-                : 'Connected. Data transfer is not available yet.'
+                ? 'Connecté. Sauvegardez une liste depuis sa page.'
+                : 'Connected. Back up a roster from its page.'
             )
           ).toBeInTheDocument();
           for (const [name, command] of [

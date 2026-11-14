@@ -27,6 +27,26 @@ test('sync navigation bypasses the app shell and private responses stay uncached
         .map((entry) => entry.url);
     });
   expect(await privateEntries()).toEqual([]);
+  const put = await page.evaluate(async () => {
+    const response = await fetch('/api/sync/rosters/cache-check', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'private-cache-marker' })
+    });
+    return { status: response.status, cache: response.headers.get('cache-control') };
+  });
+  expect(put).toEqual({ status: 401, cache: 'no-store' });
+  expect(
+    await page.evaluate(async () => {
+      for (const name of await caches.keys())
+        for (const request of await (await caches.open(name)).keys()) {
+          const response = await (await caches.open(name)).match(request);
+          if (response && (await response.text()).includes('private-cache-marker')) return true;
+        }
+      return false;
+    })
+  ).toBe(false);
+  expect(await privateEntries()).toEqual([]);
   await page.goto('/auth/callback#code=uncorrelated&state=invalid');
   await expect(page).toHaveURL(/\/settings$/);
   expect(

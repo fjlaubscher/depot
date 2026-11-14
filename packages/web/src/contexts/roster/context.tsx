@@ -108,6 +108,7 @@ export const RosterProvider: FC<RosterProviderProps> = ({ children, rosterId }) 
 
   const actions = useMemo<Omit<RosterContextValue, 'state'>>(
     () => ({
+      flushRoster: () => saveQueueRef.current,
       createRoster: (payload) => {
         const id = crypto.randomUUID();
         dispatch({ type: 'CREATE_ROSTER', payload: { ...payload, id } });

@@ -59,7 +59,7 @@
     "disabled": "Account connection is disabled.",
     "connecting": "Connecting…",
     "google": "Confirm sign-in with Google if a confirmation is shown.",
-    "connected": "Connected. Data transfer is not available yet.",
+    "connected": "Connected. Back up a roster from its page.",
     "required": "Connection required.",
     "error": "Connection failed. You can try again.",
     "connect": "Connect",
