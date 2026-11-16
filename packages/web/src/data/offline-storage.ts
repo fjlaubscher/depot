@@ -1,14 +1,23 @@
 import { notifySyncState } from './personal-session';
-import { parseRosterBackupDocument, parseRosterBackupRequest } from '@depot/core/utils/sync';
+import {
+  parseCollectionBackupDocument,
+  parseCollectionBackupRequest,
+  toSyncStoredCollection,
+  parseRosterBackupDocument,
+  parseRosterBackupRequest
+} from '@depot/core/utils/sync';
 import {
   ManualBackupError,
   type SyncReadAuthorization,
   type ManualBackupRecord,
+  type CollectionTransferRecord,
+  type CollectionTransferAttempt,
+  type CollectionTransferSettlement,
   type SyncAvailability,
   type ManualBackupAttempt,
   type ManualBackupSettlement
 } from './sync/types';
-import type { depot, RosterBackupDocument } from '@depot/core';
+import type { depot, RosterBackupDocument, CollectionBackupDocument } from '@depot/core';
 import { mergeSettingsWithDefaults } from '@/constants/settings';
 import { normalizeDatasheetWargear } from '@depot/core/utils/wargear';
 import { normalizeUnit } from '@/contexts/roster/reducer';
@@ -18,7 +27,7 @@ import type { CachedFaction } from '@/types/offline';
 // Database configuration constants
 const DB_CONFIG = {
   NAME: 'depot-offline',
-  VERSION: 13
+  VERSION: 14
 } as const;
 
 const STORES = {
@@ -32,6 +41,7 @@ const STORES = {
   SYNC_CONTROL: 'syncControl',
   SYNC_CYCLES: 'syncCycles',
   MANUAL_BACKUPS: 'manualBackups',
+  COLLECTION_TRANSFERS: 'collectionTransfers',
   COLLECTIONS: 'collections'
 } as const;
 
@@ -130,9 +140,11 @@ class OfflineStorage {
           resolve(request.result);
         };
 
-        request.onupgradeneeded = () => {
+        request.onupgradeneeded = (event) => {
           const db = request.result;
           const upgradeTransaction = request.transaction;
+          db.createObjectStore(STORES.COLLECTION_TRANSFERS);
+          if (event.oldVersion === 13) return;
           for (const name of [STORES.SYNC_CONTROL, STORES.SYNC_CYCLES, STORES.MANUAL_BACKUPS]) {
             if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
           }
@@ -251,7 +263,7 @@ class OfflineStorage {
     provider?: depot.Settings['syncProvider']
   ): Promise<PersonalScope> {
     return this.personalTransaction<PersonalScope>(
-      [STORES.SETTINGS, STORES.SYNC_CONTROL, STORES.MANUAL_BACKUPS],
+      [STORES.SETTINGS, STORES.SYNC_CONTROL, STORES.MANUAL_BACKUPS, STORES.COLLECTION_TRANSFERS],
       (tx, state, done) => {
         if (!samePersonalScope(state, expected) || state.transitionId !== transitionId)
           throw new Error('Obsolete personal transition');
@@ -269,6 +281,13 @@ class OfflineStorage {
             this.bumpTransferGeneration(tx);
           if (state.accountId && state.accountId !== accountId)
             tx.objectStore(STORES.MANUAL_BACKUPS).delete(
+              IDBKeyRange.bound(
+                [state.accountId, state.generation, ''],
+                [state.accountId, state.generation, '\uffff']
+              )
+            );
+          if (state.accountId && state.accountId !== accountId)
+            tx.objectStore(STORES.COLLECTION_TRANSFERS).delete(
               IDBKeyRange.bound(
                 [state.accountId, state.generation, ''],
                 [state.accountId, state.generation, '\uffff']
@@ -418,6 +437,41 @@ class OfflineStorage {
     });
   }
 
+  async applyRemoteCollection(
+    document: CollectionBackupDocument,
+    authorization: SyncReadAuthorization,
+    signal: AbortSignal
+  ): Promise<'added' | 'already_present'> {
+    signal.throwIfAborted();
+    const validated = parseCollectionBackupDocument(document);
+    return this.syncTransaction<'added' | 'already_present'>(
+      authorization.scope,
+      async (tx, generation) => {
+        if (authorization.kind !== 'read' || generation !== authorization.transferGeneration)
+          throw new ManualBackupError('scope');
+        const collections = tx.objectStore(STORES.COLLECTIONS);
+        if (await req(collections.get(validated.collection.id))) return 'already_present';
+        const backups = tx.objectStore(STORES.COLLECTION_TRANSFERS);
+        const key = [
+          authorization.scope.accountId!,
+          authorization.scope.generation,
+          validated.collection.id
+        ];
+        const current: ManualBackupRecord | undefined = await req(backups.get(key));
+        if (current && (current.pending || current.blocked || current.revision !== null))
+          throw new ManualBackupError('conflict');
+        collections.add(validated.collection);
+        backups.put({ revision: validated.revision, pending: null, blocked: false }, key);
+        return 'added';
+      },
+      signal,
+      [STORES.COLLECTIONS, STORES.COLLECTION_TRANSFERS]
+    ).then((result) => {
+      notifySyncState();
+      return result;
+    });
+  }
+
   async getManualBackup(id: string, expected: PersonalScope): Promise<ManualBackupRecord | null> {
     return this.syncTransaction(
       expected,
@@ -532,6 +586,118 @@ class OfflineStorage {
         );
       },
       signal
+    ).then(() => {
+      notifySyncState();
+    });
+  }
+
+  async getCollectionTransfer(
+    id: string,
+    expected: PersonalScope
+  ): Promise<CollectionTransferRecord | null> {
+    return this.syncTransaction(
+      expected,
+      async (tx) =>
+        (await req(
+          tx
+            .objectStore(STORES.COLLECTION_TRANSFERS)
+            .get([expected.accountId!, expected.generation, id])
+        )) ?? null,
+      undefined,
+      [STORES.COLLECTION_TRANSFERS]
+    );
+  }
+
+  async prepareCollectionTransfer(
+    id: string,
+    expected: PersonalScope,
+    signal: AbortSignal
+  ): Promise<CollectionTransferAttempt> {
+    return this.syncTransaction<CollectionTransferAttempt>(
+      expected,
+      async (tx, generation) => {
+        const store = tx.objectStore(STORES.COLLECTION_TRANSFERS);
+        const key = [expected.accountId!, expected.generation, id];
+        const current: CollectionTransferRecord = (await req(store.get(key))) ?? {
+          revision: null,
+          pending: null,
+          blocked: false
+        };
+        if (current.blocked) throw new ManualBackupError('conflict');
+        let body = current.pending?.body;
+        if (!body) {
+          const collection = await req(tx.objectStore(STORES.COLLECTIONS).get(id));
+          if (!collection) throw new ManualBackupError('storage');
+          body = JSON.stringify(
+            parseCollectionBackupRequest({
+              schemaVersion: 1,
+              kind: 'collection',
+              edition: 'wh40k11ed',
+              operationId: crypto.randomUUID(),
+              expectedRevision: current.revision,
+              collection: toSyncStoredCollection(collection)
+            })
+          );
+        }
+        if (new TextEncoder().encode(body).byteLength > 262144)
+          throw new ManualBackupError('storage');
+        const request = parseCollectionBackupRequest(JSON.parse(body));
+        if (
+          request.collection.id !== id ||
+          request.expectedRevision !== current.revision ||
+          (current.pending && current.pending.operationId !== request.operationId)
+        )
+          throw new ManualBackupError('stale_base');
+        store.put({ ...current, pending: { operationId: request.operationId, body } }, key);
+        return {
+          kind: 'collection-write',
+          scope: expected,
+          transferGeneration: generation,
+          id,
+          operationId: request.operationId,
+          body
+        };
+      },
+      signal,
+      [STORES.COLLECTIONS, STORES.COLLECTION_TRANSFERS]
+    ).then((attempt) => {
+      notifySyncState();
+      return attempt;
+    });
+  }
+
+  async settleCollectionTransfer(
+    attempt: CollectionTransferAttempt,
+    result: CollectionTransferSettlement,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted();
+    return this.syncTransaction(
+      attempt.scope,
+      async (tx, generation) => {
+        const store = tx.objectStore(STORES.COLLECTION_TRANSFERS);
+        const key = [attempt.scope.accountId!, attempt.scope.generation, attempt.id];
+        const current: ManualBackupRecord | undefined = await req(store.get(key));
+        if (
+          attempt.kind !== 'collection-write' ||
+          generation !== attempt.transferGeneration ||
+          current?.pending?.operationId !== attempt.operationId ||
+          current.pending.body !== attempt.body
+        )
+          throw new ManualBackupError('scope');
+        if (result.kind === 'confirmed' && result.revision !== attempt.operationId)
+          throw new ManualBackupError('stale_base');
+        store.put(
+          {
+            revision: result.kind === 'confirmed' ? result.revision : current.revision,
+            pending: null,
+            blocked: result.kind === 'conflict'
+          },
+          key
+        );
+      },
+      signal,
+      [STORES.COLLECTION_TRANSFERS]
     ).then(() => {
       notifySyncState();
     });

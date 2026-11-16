@@ -195,7 +195,7 @@ describe('OfflineStorage', () => {
         if (request.onupgradeneeded) {
           mockDatabase.objectStoreNames.contains.mockReturnValue(false);
           request.result = mockDatabase;
-          request.onupgradeneeded();
+          request.onupgradeneeded({ oldVersion: 12 });
           mockDatabase.objectStoreNames.contains.mockReturnValue(true);
         }
         if (request.onsuccess) {
@@ -976,7 +976,7 @@ describe('personal state transactions', () => {
       queueMicrotask(() => {
         request.result = db;
         request.transaction = { objectStore: () => ({ clear, delete: remove }) };
-        request.onupgradeneeded();
+        request.onupgradeneeded({ oldVersion: 12 });
         request.onsuccess();
       });
       return request;
@@ -986,7 +986,7 @@ describe('personal state transactions', () => {
     await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
     read.onsuccess();
     expect(await pending).toEqual({ ...anonymous, transitionId: null });
-    expect(global.indexedDB.open).toHaveBeenCalledWith('depot-offline', 13);
+    expect(global.indexedDB.open).toHaveBeenCalledWith('depot-offline', 14);
     expect(clear).toHaveBeenCalledTimes(2); // Only the two public catalog stores.
     expect(remove).toHaveBeenCalledWith('data-version');
   });

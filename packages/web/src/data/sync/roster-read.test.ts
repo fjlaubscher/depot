@@ -22,6 +22,9 @@ const session = (response: Response) => ({
   }),
   listRosters: vi.fn().mockResolvedValue(response),
   getRoster: vi.fn().mockResolvedValue(response),
+  listCollections: vi.fn(),
+  getCollection: vi.fn(),
+  putCollection: vi.fn(),
   putRoster: vi.fn()
 });
 it('reads_valid_pages_documents_and_explicit_absence', async () => {

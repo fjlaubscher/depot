@@ -27,15 +27,23 @@ test('sync navigation bypasses the app shell and private responses stay uncached
         .map((entry) => entry.url);
     });
   expect(await privateEntries()).toEqual([]);
-  const put = await page.evaluate(async () => {
-    const response = await fetch('/api/sync/rosters/cache-check', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'private-cache-marker' })
-    });
-    return { status: response.status, cache: response.headers.get('cache-control') };
-  });
-  expect(put).toEqual({ status: 401, cache: 'no-store' });
+
+  for (const url of ['/api/sync/collections', '/api/sync/collections/cache-check']) {
+    const response = await page.goto(url);
+    expect(response?.status()).toBe(401);
+    expect(response?.headers()['cache-control']).toBe('no-store');
+  }
+  for (const resource of ['rosters', 'collections']) {
+    const put = await page.evaluate(async (resource) => {
+      const response = await fetch(`/api/sync/${resource}/cache-check`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'private-cache-marker' })
+      });
+      return { status: response.status, cache: response.headers.get('cache-control') };
+    }, resource);
+    expect(put).toEqual({ status: 401, cache: 'no-store' });
+  }
   expect(
     await page.evaluate(async () => {
       for (const name of await caches.keys())
@@ -60,16 +68,23 @@ test('sync navigation bypasses the app shell and private responses stay uncached
   await page.goto('/factions');
   await context.setOffline(true);
   expect((await page.reload())?.ok()).toBe(true);
-  const offline = await page.evaluate(async () => {
-    try {
-      const response = await fetch('/api/sync/me');
-      return { status: response.status, body: await response.text() };
-    } catch {
-      return null;
-    }
-  });
-  expect(offline).toBeNull();
+  for (const url of [
+    '/api/sync/me',
+    '/api/sync/collections',
+    '/api/sync/collections/cache-check'
+  ]) {
+    const offline = await page.evaluate(async (url) => {
+      try {
+        const response = await fetch(url);
+        return { status: response.status, body: await response.text() };
+      } catch {
+        return null;
+      }
+    }, url);
+    expect(offline).toBeNull();
+  }
   expect(await privateEntries()).toEqual([]);
   await expect(page.goto('/api/sync/me')).rejects.toThrow();
+  await expect(page.goto('/api/sync/collections/cache-check')).rejects.toThrow();
   await context.setOffline(false);
 });

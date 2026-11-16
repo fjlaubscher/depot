@@ -1,5 +1,13 @@
-import { parseRosterListPage } from '@depot/core/utils/sync';
-import type { ManualBackupAttempt, SyncReadAuthorization } from '@/data/sync/types';
+import {
+  parseCollectionBackupRequest,
+  parseCollectionListPage,
+  parseRosterListPage
+} from '@depot/core/utils/sync';
+import type {
+  ManualBackupAttempt,
+  CollectionTransferAttempt,
+  SyncReadAuthorization
+} from '@/data/sync/types';
 import {
   subscribeSyncState,
   changePersonalAccount,
@@ -338,7 +346,7 @@ export function renderGoogleButton(container: HTMLElement): () => void {
 }
 
 export async function withSyncSession<T>(
-  attempt: ManualBackupAttempt | SyncReadAuthorization,
+  attempt: ManualBackupAttempt | CollectionTransferAttempt | SyncReadAuthorization,
   work: (session: PrivateSyncSession) => Promise<T>,
   signal: AbortSignal
 ): Promise<T> {
@@ -406,6 +414,16 @@ export async function withSyncSession<T>(
         parseRosterListPage({ ids: [rosterId], nextCursor: null });
         return read(`/api/sync/rosters/${rosterId}`);
       },
+      listCollections: async (cursor) => {
+        parseCollectionListPage({ ids: [], nextCursor: cursor });
+        return read(
+          '/api/sync/collections' + (cursor === null ? '' : '?' + new URLSearchParams({ cursor }))
+        );
+      },
+      getCollection: async (collectionId) => {
+        parseCollectionListPage({ ids: [collectionId], nextCursor: null });
+        return read(`/api/sync/collections/${collectionId}`);
+      },
       requireConnection: () => {
         check();
         fail(id, 'identity');
@@ -420,6 +438,7 @@ export async function withSyncSession<T>(
           !/^[A-Za-z0-9_-]{1,128}$/.test(rosterId)
         )
           throw new Error('Invalid transfer');
+        if (JSON.parse(body)?.kind === 'collection') throw new Error('Invalid transfer');
         used = true;
         await persistent();
         const credential = privateProof?.value;
@@ -429,6 +448,39 @@ export async function withSyncSession<T>(
         }
         check();
         const response = await fetch(`/api/sync/rosters/${rosterId}`, {
+          method: 'PUT',
+          body,
+          cache: 'no-store',
+          credentials: 'omit',
+          redirect: 'error',
+          signal: combined,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential}` }
+        });
+        check();
+        return response;
+      },
+      putCollection: async (collectionId, body) => {
+        if (
+          !('kind' in attempt) ||
+          attempt.kind !== 'collection-write' ||
+          used ||
+          collectionId !== attempt.id ||
+          body !== attempt.body ||
+          !/^[A-Za-z0-9_-]{1,128}$/.test(collectionId)
+        )
+          throw new Error('Invalid transfer');
+        const request = parseCollectionBackupRequest(JSON.parse(body));
+        if (request.collection.id !== attempt.id || request.operationId !== attempt.operationId)
+          throw new Error('Invalid transfer');
+        used = true;
+        await persistent();
+        const credential = privateProof?.value;
+        if (!credential || privateProof!.expiresAt <= Date.now()) {
+          fail(id, 'login');
+          throw new Error('connection_required');
+        }
+        check();
+        const response = await fetch(`/api/sync/collections/${collectionId}`, {
           method: 'PUT',
           body,
           cache: 'no-store',

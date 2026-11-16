@@ -28,3 +28,7 @@ export type SyncReadAuthorization = {
   scope: PersonalScope;
   transferGeneration: number;
 };
+
+export type CollectionTransferAttempt = ManualBackupAttempt & { kind: 'collection-write' };
+export type CollectionTransferRecord = ManualBackupRecord;
+export type CollectionTransferSettlement = ManualBackupSettlement;
