@@ -184,3 +184,38 @@ it('keeps identity available without valid storage and rotates S3 signing creden
     ).status
   ).toBe(503);
 });
+it('serves_private_gets_through_pages', async () => {
+  const env = {
+    SYNC_AUTH_PROVIDER: 'keycloak',
+    SYNC_OIDC_ISSUER: config.issuer,
+    SYNC_OIDC_AUDIENCE: config.audience,
+    SYNC_OIDC_JWKS_URL: config.jwksUrl,
+    SYNC_S3_ENDPOINT: 'https://s3.example',
+    SYNC_S3_REGION: 'auto',
+    SYNC_S3_BUCKET: 'test',
+    SYNC_S3_ACCESS_KEY_ID: 'test',
+    SYNC_S3_SECRET_ACCESS_KEY: 'private'
+  };
+  network.mockImplementation(async (input: string | Request) => {
+    if (typeof input === 'string')
+      return Response.json({ keys: (await import('../test/fixtures.js')).keys });
+    return new URL(input.url).searchParams.has('list-type')
+      ? new Response(
+          `<ListBucketResult><Prefix>accounts/${digest(config.issuer)}/rosters/</Prefix><IsTruncated>false</IsTruncated></ListBucketResult>`
+        )
+      : new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
+  });
+  for (const [path, status] of [
+    ['', 200],
+    ['/r', 404]
+  ] as const) {
+    const response = await onRequest({
+      env,
+      request: new Request('https://app.example/api/sync/rosters' + path, {
+        headers: { Authorization: `Bearer ${await token()}` }
+      })
+    });
+    expect(response.status).toBe(status);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  }
+});

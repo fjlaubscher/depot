@@ -51,7 +51,7 @@ it('rejects invalid configuration at creation', () => {
 it('authenticates before reading the body and isolates two owners', async () => {
   const get = (await import('vitest')).vi.fn().mockResolvedValue(null);
   const put = (await import('vitest')).vi.fn().mockResolvedValue('written');
-  const handler = createSyncHandler(config, { get, put });
+  const handler = createSyncHandler(config, { get, put, list: (await import('vitest')).vi.fn() });
   const body = JSON.stringify({
     schemaVersion: 1,
     kind: 'roster',
@@ -107,7 +107,30 @@ it('authenticates before reading the body and isolates two owners', async () => 
       ).status
     ).toBe(400);
   }
-  const method = await handler(new Request('https://app.example/api/sync/rosters/r'));
+  const method = await handler(
+    new Request('https://app.example/api/sync/rosters/r', { method: 'DELETE' })
+  );
   expect(method.status).toBe(405);
-  expect(method.headers.get('allow')).toBe('PUT');
+  expect(method.headers.get('allow')).toBe('GET, PUT');
+});
+it('routes_authenticated_reads_and_methods', async () => {
+  const { vi } = await import('vitest');
+  const list = vi.fn().mockResolvedValue({ keys: [], nextCursor: null });
+  const get = vi.fn().mockResolvedValue(null);
+  const handler = createSyncHandler(config, { list, get, put: vi.fn() });
+  for (const path of ['', '/r']) {
+    const url = 'https://app.example/api/sync/rosters' + path;
+    expect((await handler(new Request(url))).status).toBe(401);
+    expect(list).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    const response = await handler(new Request(url, { method: 'DELETE' }));
+    expect(response.headers.get('allow')).toBe(path ? 'GET, PUT' : 'GET');
+  }
+  const headers = { Authorization: `Bearer ${await token()}` };
+  expect(
+    (await handler(new Request('https://app.example/api/sync/rosters', { headers }))).status
+  ).toBe(200);
+  expect(
+    (await handler(new Request('https://app.example/api/sync/rosters/r', { headers }))).status
+  ).toBe(404);
 });

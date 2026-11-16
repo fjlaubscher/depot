@@ -20,7 +20,8 @@
   "dependencies": {
     "@depot/core": "workspace:*",
     "aws4fetch": "1.0.20",
-    "jose": "6.2.14"
+    "jose": "6.2.14",
+    "saxes": "6.0.0"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",

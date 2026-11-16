@@ -40,7 +40,17 @@ it.skipIf(process.env.SYNC_S3_CONTRACT !== 'true')(
     const versioning = await signed(`${bucketUrl}?versioning`);
     expect(versioning.ok).toBe(true);
     expect(await versioning.text()).not.toMatch(/<Status>\s*(Enabled|Suspended)\s*<\/Status>/);
+    const listPrefix = `contract-${crypto.randomUUID()}/`;
+    const listKeys = Array.from({ length: 21 }, (_, i) => `${listPrefix}${i}.json`);
     try {
+      for (const item of listKeys) expect(await store.put(item, '{}', null)).toBe('written');
+      const first = await store.list(listPrefix);
+      expect(first.keys).toHaveLength(20);
+      expect(first.nextCursor).not.toBeNull();
+      const second = await store.list(listPrefix, first.nextCursor!);
+      expect(second.nextCursor).toBeNull();
+      expect(new Set([...first.keys, ...second.keys])).toEqual(new Set(listKeys));
+      expect((await store.get(second.keys[0]))!.body).toBe('{}');
       expect(await store.get(key)).toBeNull();
       const created = await Promise.all([
         store.put(key, 'first', null),
@@ -71,7 +81,11 @@ it.skipIf(process.env.SYNC_S3_CONTRACT !== 'true')(
       });
       expect([401, 403]).toContain(anonymous.status);
     } finally {
-      for (const target of [url, `${url}-absent`])
+      for (const target of [
+        url,
+        `${url}-absent`,
+        ...listKeys.map((item) => `${bucketUrl}/${item}`)
+      ])
         expect((await signed(target, 'DELETE')).ok).toBe(true);
     }
   },

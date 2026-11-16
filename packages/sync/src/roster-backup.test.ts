@@ -35,6 +35,7 @@ const request = (value: unknown = body, headers: Record<string, string> = {}) =>
     headers: { 'content-type': 'application/json', ...headers }
   });
 const store = () => ({
+  list: vi.fn<S3Store['list']>(),
   get: vi.fn<S3Store['get']>().mockResolvedValue(null),
   put: vi.fn<S3Store['put']>().mockResolvedValue('written')
 });

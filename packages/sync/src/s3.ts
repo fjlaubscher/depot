@@ -1,4 +1,6 @@
 import { AwsClient } from 'aws4fetch';
+import { parseS3ListPage } from './s3-list.js';
+export type S3ListPage = { keys: string[]; nextCursor: string | null };
 
 export type S3Config = {
   endpoint: string;
@@ -10,6 +12,7 @@ export type S3Config = {
 };
 export type S3Object = { body: string; etag: string };
 export type S3Store = {
+  list(prefix: string, cursor?: string, signal?: AbortSignal): Promise<S3ListPage>;
   get(key: string, signal?: AbortSignal): Promise<S3Object | null>;
   put(
     key: string,
@@ -46,7 +49,8 @@ export function createS3Store(config: S3Config): S3Store {
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), 10000);
     try {
-      if (key.split('/').some((part) => !part || part === '.' || part === '..')) throw new Error();
+      if (key && key.split('/').some((part) => !part || part === '.' || part === '..'))
+        throw new Error();
       const url = `${endpoint.href.replace(/\/$/, '')}/${config.bucket}/${key.split('/').map(encodeURIComponent).join('/')}`;
       const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
       combined.throwIfAborted();
@@ -91,6 +95,32 @@ export function createS3Store(config: S3Config): S3Store {
     }
   }
   return {
+    list: (prefix, cursor, signal) =>
+      run('', signal, async (url, signal) => {
+        if (
+          !prefix.endsWith('/') ||
+          prefix
+            .slice(0, -1)
+            .split('/')
+            .some((part) => !part || part === '.' || part === '..')
+        )
+          throw new Error();
+        const target = new URL(url);
+        target.searchParams.set('list-type', '2');
+        target.searchParams.set('max-keys', '20');
+        target.searchParams.set('prefix', prefix);
+        if (cursor !== undefined) target.searchParams.set('continuation-token', cursor);
+        const response = await client.fetch(target, {
+          signal,
+          redirect: 'manual',
+          cache: 'no-store'
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error();
+        }
+        return parseS3ListPage(await read(response, signal), prefix, cursor);
+      }),
     get: (key, signal) =>
       run(key, signal, async (url, signal) => {
         const response = await client.fetch(url, { signal, redirect: 'manual', cache: 'no-store' });
