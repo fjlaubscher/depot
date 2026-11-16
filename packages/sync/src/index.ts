@@ -1,3 +1,5 @@
+import { handleCollectionBackup } from './collection-backup.js';
+import { handleCollectionRead } from './collection-read.js';
 import { handleRosterRead } from './roster-read.js';
 import { handleRosterBackup, reply } from './roster-backup.js';
 import type { S3Store } from './s3.js';
@@ -11,9 +13,12 @@ export function createSyncHandler(config: SyncConfig, store?: S3Store) {
   const verify = createIdentityVerifier(config);
   return async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
-    const rosterPath = path.startsWith('/api/sync/rosters/');
-    const id = rosterPath ? path.slice('/api/sync/rosters/'.length) : null;
-    const listPath = path === '/api/sync/rosters';
+    const collection =
+      path === '/api/sync/collections' || path.startsWith('/api/sync/collections/');
+    const base = collection ? '/api/sync/collections' : '/api/sync/rosters';
+    const rosterPath = path.startsWith(base + '/');
+    const id = rosterPath ? path.slice(base.length + 1) : null;
+    const listPath = path === base;
     if (path !== '/api/sync/me' && !rosterPath && !listPath)
       return reply({ error: 'not_found' }, 404);
     const method = rosterPath ? 'GET, PUT' : 'GET';
@@ -28,8 +33,13 @@ export function createSyncHandler(config: SyncConfig, store?: S3Store) {
         return reply({ error: 'invalid_request' }, 400);
       return store
         ? request.method === 'GET'
-          ? handleRosterRead(request, identity, id, store)
-          : handleRosterBackup(request, identity, id!, store)
+          ? (collection ? handleCollectionRead : handleRosterRead)(request, identity, id, store)
+          : (collection ? handleCollectionBackup : handleRosterBackup)(
+              request,
+              identity,
+              id!,
+              store
+            )
         : reply({ error: 'unavailable' }, 503);
     } catch {
       return reply({ error: 'unavailable' }, 503);

@@ -113,24 +113,27 @@ it('authenticates before reading the body and isolates two owners', async () => 
   expect(method.status).toBe(405);
   expect(method.headers.get('allow')).toBe('GET, PUT');
 });
-it('routes_authenticated_reads_and_methods', async () => {
-  const { vi } = await import('vitest');
-  const list = vi.fn().mockResolvedValue({ keys: [], nextCursor: null });
-  const get = vi.fn().mockResolvedValue(null);
-  const handler = createSyncHandler(config, { list, get, put: vi.fn() });
-  for (const path of ['', '/r']) {
-    const url = 'https://app.example/api/sync/rosters' + path;
-    expect((await handler(new Request(url))).status).toBe(401);
-    expect(list).not.toHaveBeenCalled();
-    expect(get).not.toHaveBeenCalled();
-    const response = await handler(new Request(url, { method: 'DELETE' }));
-    expect(response.headers.get('allow')).toBe(path ? 'GET, PUT' : 'GET');
+it.each(['rosters', 'collections'])(
+  'routes_authenticated_reads_and_methods: %s',
+  async (resource) => {
+    const { vi } = await import('vitest');
+    const list = vi.fn().mockResolvedValue({ keys: [], nextCursor: null });
+    const get = vi.fn().mockResolvedValue(null);
+    const handler = createSyncHandler(config, { list, get, put: vi.fn() });
+    for (const path of ['', '/r']) {
+      const url = `https://app.example/api/sync/${resource}` + path;
+      expect((await handler(new Request(url))).status).toBe(401);
+      expect(list).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+      const response = await handler(new Request(url, { method: 'DELETE' }));
+      expect(response.headers.get('allow')).toBe(path ? 'GET, PUT' : 'GET');
+    }
+    const headers = { Authorization: `Bearer ${await token()}` };
+    expect(
+      (await handler(new Request(`https://app.example/api/sync/${resource}`, { headers }))).status
+    ).toBe(200);
+    expect(
+      (await handler(new Request(`https://app.example/api/sync/${resource}/r`, { headers }))).status
+    ).toBe(404);
   }
-  const headers = { Authorization: `Bearer ${await token()}` };
-  expect(
-    (await handler(new Request('https://app.example/api/sync/rosters', { headers }))).status
-  ).toBe(200);
-  expect(
-    (await handler(new Request('https://app.example/api/sync/rosters/r', { headers }))).status
-  ).toBe(404);
-});
+);

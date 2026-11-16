@@ -110,81 +110,96 @@ it('reuses one handler and replaces it when any configuration changes', async ()
   expect(local.status).toBe(401);
 });
 
-it('keeps identity available without valid storage and rotates S3 signing credentials', async () => {
-  const env = {
-    SYNC_AUTH_PROVIDER: 'keycloak',
-    SYNC_OIDC_ISSUER: config.issuer,
-    SYNC_OIDC_AUDIENCE: config.audience,
-    SYNC_OIDC_JWKS_URL: config.jwksUrl,
-    SYNC_S3_ENDPOINT: 'https://s3.example',
-    SYNC_S3_REGION: 'auto',
-    SYNC_S3_BUCKET: 'test',
-    SYNC_S3_ACCESS_KEY_ID: 'first',
-    SYNC_S3_SECRET_ACCESS_KEY: 'private'
-  };
-  const authorization = `Bearer ${await token()}`;
-  const body = JSON.stringify({
-    schemaVersion: 1,
-    kind: 'roster',
-    edition: 'wh40k11ed',
-    operationId: '12345678-1234-4123-8123-123456789abc',
-    expectedRevision: null,
-    roster: {
-      id: 'r',
-      name: 'R',
-      factionId: 'SM',
-      detachments: [],
-      points: { current: 0, max: 2000 },
-      units: [],
-      enhancements: []
-    }
-  });
-  const credentials: string[] = [];
-  network.mockImplementation(async (input: string | Request) => {
-    if (typeof input === 'string')
-      return Response.json({ keys: (await import('../test/fixtures.js')).keys });
-    credentials.push(input.headers.get('authorization')!);
-    return input.method === 'GET'
-      ? new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 })
-      : new Response(null);
-  });
-  for (const accessKeyId of ['first', 'second']) {
-    const response = await onRequest({
-      env: { ...env, SYNC_S3_ACCESS_KEY_ID: accessKeyId },
-      request: new Request('https://app.example/api/sync/rosters/r', {
-        method: 'PUT',
-        body,
-        headers: { Authorization: authorization, 'Content-Type': 'application/json' }
-      })
+it.each(['rosters', 'collections'])(
+  'keeps identity available without valid storage and rotates S3 signing credentials: %s',
+  async (resource) => {
+    const env = {
+      SYNC_AUTH_PROVIDER: 'keycloak',
+      SYNC_OIDC_ISSUER: config.issuer,
+      SYNC_OIDC_AUDIENCE: config.audience,
+      SYNC_OIDC_JWKS_URL: config.jwksUrl,
+      SYNC_S3_ENDPOINT: 'https://s3.example',
+      SYNC_S3_REGION: 'auto',
+      SYNC_S3_BUCKET: 'test',
+      SYNC_S3_ACCESS_KEY_ID: 'first',
+      SYNC_S3_SECRET_ACCESS_KEY: 'private'
+    };
+    const authorization = `Bearer ${await token()}`;
+    const rosterBody = {
+      schemaVersion: 1,
+      kind: 'roster',
+      edition: 'wh40k11ed',
+      operationId: '12345678-1234-4123-8123-123456789abc',
+      expectedRevision: null,
+      roster: {
+        id: 'r',
+        name: 'R',
+        factionId: 'SM',
+        detachments: [],
+        points: { current: 0, max: 2000 },
+        units: [],
+        enhancements: []
+      }
+    };
+    const body = JSON.stringify(
+      resource === 'rosters'
+        ? rosterBody
+        : {
+            schemaVersion: 1,
+            kind: 'collection',
+            edition: 'wh40k11ed',
+            operationId: rosterBody.operationId,
+            expectedRevision: null,
+            collection: { id: 'r', name: 'C', factionId: 'SM', items: [], points: { current: 0 } }
+          }
+    );
+    const credentials: string[] = [];
+    network.mockImplementation(async (input: string | Request) => {
+      if (typeof input === 'string')
+        return Response.json({ keys: (await import('../test/fixtures.js')).keys });
+      credentials.push(input.headers.get('authorization')!);
+      return input.method === 'GET'
+        ? new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 })
+        : new Response(null);
     });
-    expect(response.status).toBe(200);
-  }
-  expect(credentials[0]).toContain('Credential=first/');
-  expect(credentials[2]).toContain('Credential=second/');
-  expect(
-    (
-      await onRequest({
-        env: { ...env, SYNC_S3_ENDPOINT: '' },
-        request: new Request('https://app.example/api/sync/me', {
-          headers: { Authorization: authorization }
-        })
-      })
-    ).status
-  ).toBe(200);
-  expect(
-    (
-      await onRequest({
-        env: { ...env, SYNC_S3_ENDPOINT: '' },
-        request: new Request('https://app.example/api/sync/rosters/r', {
+    for (const accessKeyId of ['first', 'second']) {
+      const response = await onRequest({
+        env: { ...env, SYNC_S3_ACCESS_KEY_ID: accessKeyId },
+        request: new Request(`https://app.example/api/sync/${resource}/r`, {
           method: 'PUT',
           body,
           headers: { Authorization: authorization, 'Content-Type': 'application/json' }
         })
-      })
-    ).status
-  ).toBe(503);
-});
-it('serves_private_gets_through_pages', async () => {
+      });
+      expect(response.status).toBe(200);
+    }
+    expect(credentials[0]).toContain('Credential=first/');
+    expect(credentials[2]).toContain('Credential=second/');
+    expect(
+      (
+        await onRequest({
+          env: { ...env, SYNC_S3_ENDPOINT: '' },
+          request: new Request('https://app.example/api/sync/me', {
+            headers: { Authorization: authorization }
+          })
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await onRequest({
+          env: { ...env, SYNC_S3_ENDPOINT: '' },
+          request: new Request(`https://app.example/api/sync/${resource}/r`, {
+            method: 'PUT',
+            body,
+            headers: { Authorization: authorization, 'Content-Type': 'application/json' }
+          })
+        })
+      ).status
+    ).toBe(503);
+  }
+);
+it.each(['rosters', 'collections'])('serves_private_gets_through_pages: %s', async (resource) => {
   const env = {
     SYNC_AUTH_PROVIDER: 'keycloak',
     SYNC_OIDC_ISSUER: config.issuer,
@@ -201,7 +216,7 @@ it('serves_private_gets_through_pages', async () => {
       return Response.json({ keys: (await import('../test/fixtures.js')).keys });
     return new URL(input.url).searchParams.has('list-type')
       ? new Response(
-          `<ListBucketResult><Prefix>accounts/${digest(config.issuer)}/rosters/</Prefix><IsTruncated>false</IsTruncated></ListBucketResult>`
+          `<ListBucketResult><Prefix>accounts/${digest(config.issuer)}/${resource}/</Prefix><IsTruncated>false</IsTruncated></ListBucketResult>`
         )
       : new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
   });
@@ -211,7 +226,7 @@ it('serves_private_gets_through_pages', async () => {
   ] as const) {
     const response = await onRequest({
       env,
-      request: new Request('https://app.example/api/sync/rosters' + path, {
+      request: new Request(`https://app.example/api/sync/${resource}` + path, {
         headers: { Authorization: `Bearer ${await token()}` }
       })
     });
