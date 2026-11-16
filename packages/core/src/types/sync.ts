@@ -34,3 +34,38 @@ export type RosterReadErrorCode =
   | 'incompatible_edition'
   | 'invalid_remote_document'
   | 'unavailable';
+
+export type SyncStoredCollection = Omit<import('./depot.js').StoredCollection, 'faction'>;
+export type CollectionBackupRequest = {
+  schemaVersion: 1;
+  kind: 'collection';
+  edition: 'wh40k11ed';
+  operationId: string;
+  expectedRevision: string | null;
+  collection: SyncStoredCollection;
+};
+export type CollectionBackupDocument = {
+  schemaVersion: 1;
+  kind: 'collection';
+  edition: 'wh40k11ed';
+  revision: string;
+  collection: SyncStoredCollection;
+};
+export type CollectionBackupAck = { id: string; operationId: string; revision: string };
+export type CollectionBackupErrorCode =
+  | 'invalid_request'
+  | 'unsupported_media_type'
+  | 'unauthorized'
+  | 'operation_reused'
+  | 'revision_conflict'
+  | 'too_large'
+  | 'unavailable';
+export type CollectionListPage = { ids: string[]; nextCursor: string | null };
+export type CollectionReadErrorCode =
+  | 'invalid_request'
+  | 'unauthorized'
+  | 'not_found'
+  | 'unsupported_schema'
+  | 'incompatible_edition'
+  | 'invalid_remote_document'
+  | 'unavailable';

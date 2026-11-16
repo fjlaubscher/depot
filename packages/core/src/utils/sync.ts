@@ -1,5 +1,12 @@
-import type { StoredRoster } from '../types/depot.js';
-import type { RosterBackupRequest, RosterBackupDocument, SyncStoredRoster } from '../types/sync.js';
+import type { StoredRoster, StoredCollection, StoredCollectionUnit } from '../types/depot.js';
+import type {
+  RosterBackupRequest,
+  RosterBackupDocument,
+  SyncStoredRoster,
+  CollectionBackupRequest,
+  CollectionBackupDocument,
+  SyncStoredCollection
+} from '../types/sync.js';
 import { getRosterDetachments } from './roster.js';
 
 const invalid = (): never => {
@@ -60,6 +67,60 @@ const detachment = (value: unknown) => {
   const v = object(value, ['id', 'slug', 'name']);
   return { id: reference(v.id), slug: reference(v.slug), name: text(v.name) };
 };
+function parseUnit(value: unknown, collection = false) {
+  const u = object(value, [
+    'id',
+    'datasheet',
+    'datasheetSlug',
+    'modelCost',
+    'selectedWargear',
+    'selectedWargearAbilities',
+    ...(collection ? ['state'] : [])
+  ]);
+  const d = object(u.datasheet, ['id', 'slug', 'name', 'factionSlug']);
+  const m = object(u.modelCost, ['datasheetId', 'line', 'description', 'cost', 'section']);
+  if (collection && !['sprue', 'built', 'battle-ready', 'parade-ready'].includes(u.state as string))
+    invalid();
+  return {
+    ...(collection ? { state: u.state as StoredCollectionUnit['state'] } : {}),
+    id: id(u.id),
+    datasheet: {
+      id: reference(d.id),
+      slug: reference(d.slug),
+      name: text(d.name),
+      factionSlug: reference(d.factionSlug)
+    },
+    ...(u.datasheetSlug === undefined ? {} : { datasheetSlug: reference(u.datasheetSlug) }),
+    modelCost: {
+      datasheetId: reference(m.datasheetId),
+      line: text(m.line),
+      description: text(m.description),
+      cost: text(m.cost),
+      ...(m.section === undefined ? {} : { section: text(m.section) })
+    },
+    selectedWargear: list(u.selectedWargear, collection ? Infinity : 100, (value) => {
+      const w = object(value, ['id', 'name']);
+      return { id: reference(w.id), name: text(w.name) };
+    }),
+    ...(u.selectedWargearAbilities === undefined
+      ? {}
+      : {
+          selectedWargearAbilities: list(
+            u.selectedWargearAbilities,
+            collection ? Infinity : 100,
+            (value) => {
+              const a = object(value, ['id', 'name', 'type', 'parameter']);
+              return {
+                id: reference(a.id),
+                name: text(a.name),
+                type: text(a.type),
+                ...(a.parameter === undefined ? {} : { parameter: text(a.parameter) })
+              };
+            }
+          )
+        })
+  };
+}
 function parseRoster(value: unknown): SyncStoredRoster {
   const v = object(value, [
     'id',
@@ -78,50 +139,7 @@ function parseRoster(value: unknown): SyncStoredRoster {
   ]);
   const points = object(v.points, ['current', 'max']);
   const units = list(v.units, 200, (value) => {
-    const u = object(value, [
-      'id',
-      'datasheet',
-      'datasheetSlug',
-      'modelCost',
-      'selectedWargear',
-      'selectedWargearAbilities'
-    ]);
-    const d = object(u.datasheet, ['id', 'slug', 'name', 'factionSlug']);
-    const m = object(u.modelCost, ['datasheetId', 'line', 'description', 'cost', 'section']);
-    return {
-      id: id(u.id),
-      datasheet: {
-        id: reference(d.id),
-        slug: reference(d.slug),
-        name: text(d.name),
-        factionSlug: reference(d.factionSlug)
-      },
-      ...(u.datasheetSlug === undefined ? {} : { datasheetSlug: reference(u.datasheetSlug) }),
-      modelCost: {
-        datasheetId: reference(m.datasheetId),
-        line: text(m.line),
-        description: text(m.description),
-        cost: text(m.cost),
-        ...(m.section === undefined ? {} : { section: text(m.section) })
-      },
-      selectedWargear: list(u.selectedWargear, 100, (value) => {
-        const w = object(value, ['id', 'name']);
-        return { id: reference(w.id), name: text(w.name) };
-      }),
-      ...(u.selectedWargearAbilities === undefined
-        ? {}
-        : {
-            selectedWargearAbilities: list(u.selectedWargearAbilities, 100, (value) => {
-              const a = object(value, ['id', 'name', 'type', 'parameter']);
-              return {
-                id: reference(a.id),
-                name: text(a.name),
-                type: text(a.type),
-                ...(a.parameter === undefined ? {} : { parameter: text(a.parameter) })
-              };
-            })
-          })
-    };
+    return parseUnit(value);
   });
   const unitIds = new Set(units.map((u) => u.id));
   if (unitIds.size !== units.length) invalid();
@@ -174,27 +192,7 @@ export function toSyncStoredRoster(roster: StoredRoster): SyncStoredRoster {
     detachments: getRosterDetachments(roster).map(({ id, slug, name }) => ({ id, slug, name })),
     points: { current: roster.points.current, max: roster.points.max },
     warlordUnitId: roster.warlordUnitId,
-    units: roster.units.map((u) => ({
-      id: u.id,
-      datasheet: {
-        id: u.datasheet.id,
-        slug: u.datasheet.slug,
-        name: u.datasheet.name,
-        factionSlug: u.datasheet.factionSlug
-      },
-      datasheetSlug: u.datasheetSlug,
-      modelCost: {
-        datasheetId: u.modelCost.datasheetId,
-        line: u.modelCost.line,
-        description: u.modelCost.description,
-        cost: u.modelCost.cost,
-        section: u.modelCost.section
-      },
-      selectedWargear: u.selectedWargear.map(({ id, name }) => ({ id, name })),
-      selectedWargearAbilities: u.selectedWargearAbilities?.map(
-        ({ id, name, type, parameter }) => ({ id, name, type, parameter })
-      )
-    })),
+    units: roster.units.map(projectUnit),
     enhancements: roster.enhancements.map(({ enhancement: e, unitId }) => ({
       enhancement: { id: e.id, name: e.name, cost: e.cost, detachment: e.detachment },
       unitId
@@ -243,3 +241,100 @@ export function parseRosterListPage(value: unknown): import('../types/sync.js').
     invalid();
   return { ids, nextCursor: next as string | null };
 }
+
+function projectUnit(u: StoredCollectionUnit | StoredRoster['units'][number]) {
+  return {
+    id: u.id,
+    datasheet: {
+      id: u.datasheet.id,
+      slug: u.datasheet.slug,
+      name: u.datasheet.name,
+      factionSlug: u.datasheet.factionSlug
+    },
+    datasheetSlug: u.datasheetSlug,
+    modelCost: {
+      datasheetId: u.modelCost.datasheetId,
+      line: u.modelCost.line,
+      description: u.modelCost.description,
+      cost: u.modelCost.cost,
+      section: u.modelCost.section
+    },
+    selectedWargear: u.selectedWargear.map(({ id, name }) => ({ id, name })),
+    selectedWargearAbilities: u.selectedWargearAbilities?.map(({ id, name, type, parameter }) => ({
+      id,
+      name,
+      type,
+      parameter
+    }))
+  };
+}
+
+function parseCollection(value: unknown): SyncStoredCollection {
+  const v = object(value, [
+    'id',
+    'name',
+    'factionId',
+    'factionSlug',
+    'dataVersion',
+    'items',
+    'points',
+    'createdAt',
+    'updatedAt'
+  ]);
+  const points = object(v.points, ['current']);
+  const items = list(v.items, Infinity, (value) => parseUnit(value, true) as StoredCollectionUnit);
+  if (new Set(items.map((u) => u.id)).size !== items.length) invalid();
+  return {
+    id: id(v.id),
+    name: text(v.name, 200),
+    factionId: reference(v.factionId),
+    ...(v.factionSlug === undefined ? {} : { factionSlug: reference(v.factionSlug) }),
+    ...(v.dataVersion === undefined
+      ? {}
+      : { dataVersion: v.dataVersion === null ? null : text(v.dataVersion) }),
+    items,
+    points: { current: number(points.current) },
+    ...(v.createdAt === undefined ? {} : { createdAt: date(v.createdAt) }),
+    ...(v.updatedAt === undefined ? {} : { updatedAt: date(v.updatedAt) })
+  };
+}
+export function toSyncStoredCollection(collection: StoredCollection): SyncStoredCollection {
+  return parseCollection({
+    id: collection.id,
+    name: collection.name,
+    factionId: collection.factionId,
+    factionSlug: collection.factionSlug,
+    dataVersion: collection.dataVersion,
+    items: collection.items.map((u) => ({ ...projectUnit(u), state: u.state })),
+    points: { current: collection.points.current },
+    createdAt: collection.createdAt,
+    updatedAt: collection.updatedAt
+  });
+}
+function collectionEnvelope(value: unknown, keys: string[]) {
+  const v = object(value, ['schemaVersion', 'kind', 'edition', 'collection', ...keys]);
+  if (v.schemaVersion !== 1 || v.kind !== 'collection' || v.edition !== 'wh40k11ed') invalid();
+  return v;
+}
+export function parseCollectionBackupRequest(value: unknown): CollectionBackupRequest {
+  const v = collectionEnvelope(value, ['operationId', 'expectedRevision']);
+  return {
+    schemaVersion: 1,
+    kind: 'collection',
+    edition: 'wh40k11ed',
+    operationId: uuid(v.operationId),
+    expectedRevision: v.expectedRevision === null ? null : uuid(v.expectedRevision),
+    collection: parseCollection(v.collection)
+  };
+}
+export function parseCollectionBackupDocument(value: unknown): CollectionBackupDocument {
+  const v = collectionEnvelope(value, ['revision']);
+  return {
+    schemaVersion: 1,
+    kind: 'collection',
+    edition: 'wh40k11ed',
+    revision: uuid(v.revision),
+    collection: parseCollection(v.collection)
+  };
+}
+export const parseCollectionListPage = parseRosterListPage;

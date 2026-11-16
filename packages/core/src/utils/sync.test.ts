@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest';
 import type { StoredRoster } from '../types/depot.js';
 import {
+  parseCollectionBackupRequest,
+  parseCollectionBackupDocument,
+  toSyncStoredCollection,
+  parseCollectionListPage,
   parseRosterListPage,
   parseRosterBackupRequest,
   parseRosterBackupDocument,
@@ -147,4 +151,107 @@ it('rejects_invalid_roster_list_pages', () => {
     { ids: [] }
   ])
     expect(() => parseRosterListPage(v)).toThrow();
+});
+
+const collection = {
+  id: 'c',
+  name: 'Collection',
+  factionId: 'SM',
+  items: [],
+  points: { current: 123 }
+};
+const collectionRequest = (value = collection) => ({
+  schemaVersion: 1,
+  kind: 'collection',
+  edition: 'wh40k11ed',
+  operationId,
+  expectedRevision: null,
+  collection: value
+});
+it('projects_and_roundtrips_collection_choices', () => {
+  for (const dataVersion of [undefined, null, 'v1']) {
+    const input = {
+      ...collection,
+      dataVersion,
+      faction: { name: 'catalog' },
+      createdAt: roster.createdAt
+    };
+    const before = structuredClone(input);
+    const projected = toSyncStoredCollection(
+      input as unknown as import('../types/depot.js').StoredCollection
+    );
+    expect(projected).not.toHaveProperty('faction');
+    expect(parseCollectionBackupRequest(collectionRequest(projected)).collection).toEqual(
+      projected
+    );
+    expect(
+      parseCollectionBackupDocument({
+        schemaVersion: 1,
+        kind: 'collection',
+        edition: 'wh40k11ed',
+        revision: operationId,
+        collection: projected
+      }).collection
+    ).toEqual(projected);
+    expect(input).toEqual(before);
+  }
+});
+it('validates_collections_without_array_count_limits', () => {
+  const unit = {
+    id: 'u',
+    datasheet: { id: 'ds', slug: 'ds', name: 'Unit', factionSlug: 'sm' },
+    modelCost: { datasheetId: 'ds', line: '1', description: '5 models', cost: '100' },
+    selectedWargear: Array.from({ length: 101 }, (_, i) => ({ id: `w${i}`, name: 'W' })),
+    selectedWargearAbilities: Array.from({ length: 101 }, (_, i) => ({
+      id: `a${i}`,
+      name: 'A',
+      type: 'Wargear'
+    })),
+    state: 'sprue'
+  };
+  for (const state of ['sprue', 'built', 'battle-ready', 'parade-ready']) {
+    const value = { ...collection, items: [{ ...unit, state }] };
+    expect(
+      parseCollectionBackupRequest(collectionRequest(value as typeof collection)).collection
+    ).toEqual(value);
+  }
+  const many = {
+    ...collection,
+    items: Array.from({ length: 201 }, (_, i) => ({
+      ...unit,
+      id: `u${i}`,
+      selectedWargear: [],
+      selectedWargearAbilities: []
+    }))
+  };
+  expect(
+    new TextEncoder().encode(JSON.stringify(collectionRequest(many as typeof collection)))
+      .byteLength
+  ).toBeLessThanOrEqual(262144);
+  const army = request();
+  army.roster.units = many.items;
+  expect(() => parseRosterBackupRequest(army)).toThrow();
+  expect(
+    parseCollectionBackupRequest(collectionRequest(many as typeof collection)).collection.items
+  ).toHaveLength(201);
+  for (const items of [
+    [unit, unit],
+    [{ ...unit, state: 'unknown' }],
+    [{ ...unit, extra: true }],
+    [{ ...unit, datasheet: { ...unit.datasheet, id: '../ds' } }]
+  ])
+    expect(() =>
+      parseCollectionBackupRequest(collectionRequest({ ...collection, items } as typeof collection))
+    ).toThrow();
+  for (const value of [
+    { ...collection, extra: true },
+    { ...collection, points: { current: -1 } },
+    { ...collection, createdAt: '2026-02-30T00:00:00.000Z' }
+  ])
+    expect(() => parseCollectionBackupRequest(collectionRequest(value))).toThrow();
+  expect(parseCollectionListPage({ ids: ['c'], nextCursor: null })).toEqual({
+    ids: ['c'],
+    nextCursor: null
+  });
+  expect(() => parseCollectionListPage({ ids: ['c', 'c'], nextCursor: null })).toThrow();
 });
