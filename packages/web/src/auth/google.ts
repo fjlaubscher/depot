@@ -1,4 +1,5 @@
-import type { ManualBackupAttempt } from '@/data/sync/types';
+import { parseRosterListPage } from '@depot/core/utils/sync';
+import type { ManualBackupAttempt, SyncReadAuthorization } from '@/data/sync/types';
 import {
   subscribeSyncState,
   changePersonalAccount,
@@ -337,7 +338,7 @@ export function renderGoogleButton(container: HTMLElement): () => void {
 }
 
 export async function withSyncSession<T>(
-  attempt: ManualBackupAttempt,
+  attempt: ManualBackupAttempt | SyncReadAuthorization,
   work: (session: PrivateSyncSession) => Promise<T>,
   signal: AbortSignal
 ): Promise<T> {
@@ -375,9 +376,36 @@ export async function withSyncSession<T>(
     }
     expiry = setTimeout(() => controller.abort(), Math.max(0, privateProof.expiresAt - Date.now()));
     check();
+    const read = async (path: string) => {
+      if (!('kind' in attempt) || attempt.kind !== 'read') throw new Error('Invalid transfer');
+      await persistent();
+      const credential = privateProof?.value;
+      if (!credential) throw new Error('connection_required');
+      check();
+      const response = await fetch(path, {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: combined,
+        headers: { Authorization: `Bearer ${credential}` }
+      });
+      await persistent();
+      return response;
+    };
     let used = false;
     const value = await work({
       signal: combined,
+      listRosters: async (cursor) => {
+        parseRosterListPage({ ids: [], nextCursor: cursor });
+        return read(
+          '/api/sync/rosters' + (cursor === null ? '' : '?' + new URLSearchParams({ cursor }))
+        );
+      },
+      getRoster: async (rosterId) => {
+        parseRosterListPage({ ids: [rosterId], nextCursor: null });
+        return read(`/api/sync/rosters/${rosterId}`);
+      },
       requireConnection: () => {
         check();
         fail(id, 'identity');
@@ -385,6 +413,7 @@ export async function withSyncSession<T>(
       },
       putRoster: async (rosterId, body) => {
         if (
+          'kind' in attempt ||
           used ||
           rosterId !== attempt.id ||
           body !== attempt.body ||
@@ -412,9 +441,10 @@ export async function withSyncSession<T>(
         return response;
       }
     });
-    check();
+    await persistent();
     return value;
   } finally {
+    if ('kind' in attempt) controller.abort();
     clearTimeout(expiry);
     unsubscribe();
     transfers.delete(controller);

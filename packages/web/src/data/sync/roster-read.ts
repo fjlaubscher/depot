@@ -1,0 +1,110 @@
+import type { RosterBackupDocument, RosterListPage } from '@depot/core';
+import { parseRosterBackupDocument, parseRosterListPage } from '@depot/core/utils/sync';
+import type { PrivateSyncSession } from '@/auth/keycloak';
+
+export class RosterReadError extends Error {
+  constructor(
+    public code:
+      | 'invalid_response'
+      | 'unsupported_schema'
+      | 'incompatible_edition'
+      | 'invalid_remote_document'
+      | 'unavailable'
+  ) {
+    super(code);
+  }
+}
+async function read(response: Response, session: PrivateSyncSession): Promise<unknown> {
+  const invalid = () => new RosterReadError('invalid_response');
+  const reader = response.body?.getReader();
+  if (!reader) throw invalid();
+  const cancel = () => {
+    void reader.cancel().catch(() => {});
+  };
+  session.signal.addEventListener('abort', cancel, { once: true });
+  let value: unknown;
+  try {
+    let size = 0,
+      body = '';
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    while (true) {
+      session.signal.throwIfAborted();
+      const chunk = await reader.read();
+      session.signal.throwIfAborted();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 262144) {
+        await reader.cancel();
+        throw invalid();
+      }
+      body += decoder.decode(chunk.value, { stream: true });
+    }
+    value = JSON.parse(body + decoder.decode());
+  } catch {
+    session.signal.throwIfAborted();
+    throw invalid();
+  } finally {
+    session.signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
+  if (response.status === 200) return value;
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== 1 ||
+    !('error' in value)
+  )
+    throw invalid();
+  if (response.status === 401 && value.error === 'unauthorized') session.requireConnection();
+  if (response.status === 404 && value.error === 'not_found') return value;
+  if (
+    (response.status === 409 &&
+      (value.error === 'unsupported_schema' || value.error === 'incompatible_edition')) ||
+    (response.status === 422 && value.error === 'invalid_remote_document') ||
+    (response.status === 503 && value.error === 'unavailable')
+  )
+    throw new RosterReadError(value.error);
+  throw invalid();
+}
+export async function readRosterPage(
+  session: PrivateSyncSession,
+  cursor: string | null
+): Promise<RosterListPage> {
+  const response = await session.listRosters(cursor);
+  const value = await read(response, session);
+  try {
+    if (response.status !== 200) throw Error();
+    const page = parseRosterListPage(value);
+    if (cursor !== null && page.nextCursor === cursor) throw Error();
+    return page;
+  } catch {
+    throw new RosterReadError('invalid_response');
+  }
+}
+export async function readRemoteRoster(
+  session: PrivateSyncSession,
+  id: string
+): Promise<{ status: 'found'; document: RosterBackupDocument } | { status: 'missing' }> {
+  const response = await session.getRoster(id);
+  const value = await read(response, session);
+  if (response.status === 404) return { status: 'missing' };
+  if (
+    value &&
+    typeof value === 'object' &&
+    'kind' in value &&
+    value.kind === 'roster' &&
+    'schemaVersion' in value &&
+    'edition' in value
+  ) {
+    if (value.schemaVersion !== 1) throw new RosterReadError('unsupported_schema');
+    if (value.edition !== 'wh40k11ed') throw new RosterReadError('incompatible_edition');
+  }
+  try {
+    const document = parseRosterBackupDocument(value);
+    if (document.roster.id !== id) throw Error();
+    return { status: 'found', document };
+  } catch {
+    throw new RosterReadError('invalid_response');
+  }
+}

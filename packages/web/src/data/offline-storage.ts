@@ -1,13 +1,14 @@
 import { notifySyncState } from './personal-session';
-import { parseRosterBackupRequest } from '@depot/core/utils/sync';
+import { parseRosterBackupDocument, parseRosterBackupRequest } from '@depot/core/utils/sync';
 import {
   ManualBackupError,
+  type SyncReadAuthorization,
   type ManualBackupRecord,
   type SyncAvailability,
   type ManualBackupAttempt,
   type ManualBackupSettlement
 } from './sync/types';
-import type { depot } from '@depot/core';
+import type { depot, RosterBackupDocument } from '@depot/core';
 import { mergeSettingsWithDefaults } from '@/constants/settings';
 import { normalizeDatasheetWargear } from '@depot/core/utils/wargear';
 import { normalizeUnit } from '@/contexts/roster/reducer';
@@ -319,7 +320,8 @@ class OfflineStorage {
   private async syncTransaction<T>(
     expected: PersonalScope,
     work: (tx: IDBTransaction, transferGeneration: number) => Promise<T>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    additionalStores: string[] = []
   ): Promise<T> {
     signal?.throwIfAborted();
     try {
@@ -332,7 +334,8 @@ class OfflineStorage {
             STORES.SETTINGS,
             STORES.SYNC_CONTROL,
             STORES.SYNC_CYCLES,
-            STORES.MANUAL_BACKUPS
+            STORES.MANUAL_BACKUPS,
+            ...additionalStores
           ],
           'readwrite'
         );
@@ -378,6 +381,41 @@ class OfflineStorage {
     } catch (error) {
       throw error instanceof ManualBackupError ? error : new ManualBackupError('storage');
     }
+  }
+
+  async applyRemoteRoster(
+    document: RosterBackupDocument,
+    authorization: SyncReadAuthorization,
+    signal: AbortSignal
+  ): Promise<'added' | 'already_present'> {
+    signal.throwIfAborted();
+    const validated = parseRosterBackupDocument(document);
+    return this.syncTransaction<'added' | 'already_present'>(
+      authorization.scope,
+      async (tx, generation) => {
+        if (authorization.kind !== 'read' || generation !== authorization.transferGeneration)
+          throw new ManualBackupError('scope');
+        const rosters = tx.objectStore(STORES.ROSTERS);
+        if (await req(rosters.get(validated.roster.id))) return 'already_present';
+        const backups = tx.objectStore(STORES.MANUAL_BACKUPS);
+        const key = [
+          authorization.scope.accountId!,
+          authorization.scope.generation,
+          validated.roster.id
+        ];
+        const current: ManualBackupRecord | undefined = await req(backups.get(key));
+        if (current && (current.pending || current.blocked || current.revision !== null))
+          throw new ManualBackupError('conflict');
+        rosters.add(validated.roster);
+        backups.put({ revision: validated.revision, pending: null, blocked: false }, key);
+        return 'added';
+      },
+      signal,
+      [STORES.ROSTERS]
+    ).then((result) => {
+      notifySyncState();
+      return result;
+    });
   }
 
   async getManualBackup(id: string, expected: PersonalScope): Promise<ManualBackupRecord | null> {

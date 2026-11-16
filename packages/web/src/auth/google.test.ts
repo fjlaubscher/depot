@@ -14,10 +14,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/data/offline-storage', () => ({ offlineStorage: mocks }));
 const local = vi.hoisted(() => ({
   scope: { accountId: null as string | null, generation: 0 },
-  listener: undefined as (() => void) | undefined
+  listener: undefined as (() => void) | undefined,
+  syncListener: undefined as (() => void) | undefined
 }));
 vi.mock('@/data/personal-session', () => ({
-  subscribeSyncState: () => () => {},
+  subscribeSyncState: (fn: () => void) => {
+    local.syncListener = fn;
+    return () => {};
+  },
   initializePersonalSession: async () => {},
   getPersonalSession: () => ({ scope: local.scope }),
   isCurrentPersonalScope: (scope: { generation: number }) =>
@@ -407,3 +411,79 @@ it('cancels_inflight_and_pending_commit_on_invalidation', async () => {
   release();
   await rejected;
 });
+
+it('reads_with_current_private_session_and_rejects_capability_mismatch', async () => {
+  await start();
+  await receive();
+  local.scope = { accountId: identity.accountId, generation: 0 };
+  mocks.getSyncAvailability.mockResolvedValue({ transferGeneration: 0 });
+  mocks.fetch.mockResolvedValue(Response.json({ ids: [], nextCursor: null }));
+  const signal = new AbortController().signal;
+  const read = { kind: 'read' as const, scope: local.scope, transferGeneration: 0 };
+  await auth.withSyncSession(
+    read,
+    async (session) => {
+      await session.listRosters('&+/');
+      await session.getRoster('r');
+      await expect(session.putRoster('r', '{}')).rejects.toThrow();
+      await expect(session.getRoster('../r')).rejects.toThrow();
+      await expect(session.listRosters('')).rejects.toThrow();
+    },
+    signal
+  );
+  const calls = mocks.fetch.mock.calls.slice(-2);
+  expect(calls[0][0]).toBe('/api/sync/rosters?cursor=%26%2B%2F');
+  expect(calls[1][0]).toBe('/api/sync/rosters/r');
+  expect(calls[1][1]).toMatchObject({
+    method: 'GET',
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error'
+  });
+  await auth.withSyncSession(
+    { scope: local.scope, transferGeneration: 0, id: 'r', operationId: 'op', body: '{}' },
+    async (session) => {
+      await expect(session.listRosters(null)).rejects.toThrow();
+      await expect(session.getRoster('r')).rejects.toThrow();
+      await session.putRoster('r', '{}');
+      await expect(session.putRoster('r', '{}')).rejects.toThrow();
+    },
+    signal
+  );
+});
+it.each(['disable', 'disconnect', 'expiry', 'account', 'persistent'] as const)(
+  'aborts_stale_reads_through_response_consumption: %s',
+  async (cause) => {
+    await start();
+    await receive();
+    local.scope = { accountId: identity.accountId, generation: 0 };
+    mocks.getSyncAvailability.mockResolvedValue({ transferGeneration: 0 });
+    const gate = Promise.withResolvers<void>();
+    let active!: AbortSignal;
+    mocks.fetch.mockResolvedValue(new Response('body'));
+    const pending = auth.withSyncSession(
+      { kind: 'read', scope: local.scope, transferGeneration: 0 },
+      async (session) => {
+        await session.getRoster('r');
+        active = session.signal;
+        await gate.promise;
+        session.signal.throwIfAborted();
+      },
+      new AbortController().signal
+    );
+    const rejected = expect(pending).rejects.toBeDefined();
+    await vi.waitFor(() => expect(active).toBeDefined());
+    if (cause === 'expiry') {
+      await vi.advanceTimersByTimeAsync(300001);
+    } else if (cause === 'account') {
+      local.scope = { accountId: null, generation: 2 };
+      local.listener!();
+    } else if (cause === 'persistent') {
+      mocks.getSyncAvailability.mockResolvedValue({ transferGeneration: 2 });
+      local.syncListener!();
+    } else await auth[cause]();
+    await vi.waitFor(() => expect(active.aborted).toBe(true));
+    gate.resolve();
+    await rejected;
+  }
+);

@@ -23,3 +23,8 @@ export class ManualBackupError extends Error {
     super(code);
   }
 }
+export type SyncReadAuthorization = {
+  kind: 'read';
+  scope: PersonalScope;
+  transferGeneration: number;
+};

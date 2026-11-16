@@ -1051,6 +1051,32 @@ describe('manual backup commit boundary', () => {
       }
     } as any;
   });
+  it('rejects_remote_documents_and_obsolete_authorizations_before_writing', async () => {
+    const { operationId: revision, expectedRevision: _, ...value } = JSON.parse(body);
+    const document = { ...value, revision };
+    const authorization = { kind: 'read' as const, scope, transferGeneration: 0 };
+    await expect(
+      storage.applyRemoteRoster(
+        { ...document, schemaVersion: 2 },
+        authorization,
+        new AbortController().signal
+      )
+    ).rejects.toThrow();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      storage.applyRemoteRoster(document, authorization, controller.signal)
+    ).rejects.toThrow();
+    for (const auth of [
+      { ...authorization, scope: { accountId: 'b', generation: 1 } },
+      { ...authorization, scope: { ...scope, generation: 2 } },
+      { ...authorization, transferGeneration: 1 }
+    ])
+      await expect(
+        storage.applyRemoteRoster(document, auth, new AbortController().signal)
+      ).rejects.toMatchObject({ code: 'scope' });
+    expect(writes).toHaveLength(0);
+  });
   it('admission_requires_commit_and_aborts_without_confirmation', async () => {
     let resolved = false;
     const pending = storage.prepareManualBackup('r', body, scope, Date.now()).then((v) => {
