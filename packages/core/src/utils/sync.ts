@@ -230,3 +230,16 @@ export function parseRosterBackupDocument(value: unknown): RosterBackupDocument 
     roster: parseRoster(v.roster)
   };
 }
+
+export function parseRosterListPage(value: unknown): import('../types/sync.js').RosterListPage {
+  const v = object(value, ['ids', 'nextCursor']);
+  const ids = list(v.ids, 20, id);
+  if (new Set(ids).size !== ids.length) invalid();
+  const next = v.nextCursor;
+  if (
+    next !== null &&
+    (typeof next !== 'string' || !next || next.length > 4096 || /[\x00-\x1f\x7f-\x9f]/.test(next))
+  )
+    invalid();
+  return { ids, nextCursor: next as string | null };
+}

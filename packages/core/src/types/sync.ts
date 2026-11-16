@@ -25,3 +25,12 @@ export type RosterBackupErrorCode =
   | 'revision_conflict'
   | 'too_large'
   | 'unavailable';
+export type RosterListPage = { ids: string[]; nextCursor: string | null };
+export type RosterReadErrorCode =
+  | 'invalid_request'
+  | 'unauthorized'
+  | 'not_found'
+  | 'unsupported_schema'
+  | 'incompatible_edition'
+  | 'invalid_remote_document'
+  | 'unavailable';

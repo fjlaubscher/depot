@@ -1,6 +1,11 @@
 import { expect, it } from 'vitest';
 import type { StoredRoster } from '../types/depot.js';
-import { parseRosterBackupRequest, parseRosterBackupDocument, toSyncStoredRoster } from './sync.js';
+import {
+  parseRosterListPage,
+  parseRosterBackupRequest,
+  parseRosterBackupDocument,
+  toSyncStoredRoster
+} from './sync.js';
 const operationId = '12345678-1234-4123-8123-123456789abc';
 const roster: StoredRoster = {
   id: 'list',
@@ -121,4 +126,25 @@ it('canonicalizes_order_and_does_not_invent_optional_fields', () => {
     roster
   });
   expect(document.roster).not.toHaveProperty('updatedAt');
+});
+
+it('validates_roster_list_pages', () => {
+  for (const ids of [[], ['r'], Array.from({ length: 20 }, (_, i) => `r${i}`)])
+    expect(parseRosterListPage({ ids, nextCursor: null })).toEqual({ ids, nextCursor: null });
+  expect(parseRosterListPage({ ids: [], nextCursor: '&+/<opaque>' }).nextCursor).toBe(
+    '&+/<opaque>'
+  );
+});
+it('rejects_invalid_roster_list_pages', () => {
+  for (const v of [
+    { ids: ['a', 'a'], nextCursor: null },
+    { ids: ['../a'], nextCursor: null },
+    { ids: Array(21).fill('a'), nextCursor: null },
+    { ids: [], nextCursor: '' },
+    { ids: [], nextCursor: 'x'.repeat(4097) },
+    { ids: [], nextCursor: '\n' },
+    { ids: [], nextCursor: null, extra: true },
+    { ids: [] }
+  ])
+    expect(() => parseRosterListPage(v)).toThrow();
 });

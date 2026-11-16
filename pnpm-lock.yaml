@@ -84,6 +84,9 @@ importers:
       jose:
         specifier: 6.2.14
         version: 6.2.14
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0
     devDependencies:
       '@types/node':
         specifier: ^24.13.3
