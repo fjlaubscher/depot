@@ -1,11 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   getPersonalState: vi.fn(),
-  getManualBackup: vi.fn(),
-  getRoster: vi.fn(),
+  getRosterSync: vi.fn(),
+  getRosterStrict: vi.fn(),
   getSyncAvailability: vi.fn(),
-  prepareManualBackup: vi.fn(),
-  settleManualBackup: vi.fn(),
+  prepareRosterTransfer: vi.fn(),
+  settleRosterTransfer: vi.fn(),
   withSyncSession: vi.fn(),
   put: vi.fn()
 }));
@@ -17,7 +17,7 @@ vi.mock('../personal-session', () => ({
   getPersonalSession: () => ({ status: 'ready' }),
   isCurrentPersonalScope: () => true
 }));
-import { backupRoster } from './manual-backup';
+import { transferRoster } from './roster-write';
 const scope = { accountId: 'a', generation: 1 };
 const operationId = '12345678-1234-4123-8123-123456789abc';
 const roster = {
@@ -45,14 +45,14 @@ beforeEach(() => {
     locks: { request: async (_: string, __: unknown, work: () => Promise<unknown>) => work() },
     onLine: true
   });
-  mocks.getManualBackup.mockResolvedValue(null);
-  mocks.getRoster.mockResolvedValue(roster);
+  mocks.getRosterSync.mockResolvedValue(null);
+  mocks.getRosterStrict.mockResolvedValue(roster);
   mocks.getSyncAvailability.mockResolvedValue({
     transferGeneration: 0,
     remaining: 4,
     nextAllowedAt: 0
   });
-  mocks.prepareManualBackup.mockImplementation(async (id, body, scope) => ({
+  mocks.prepareRosterTransfer.mockImplementation(async (id, body, scope) => ({
     id,
     body,
     scope,
@@ -75,18 +75,18 @@ it('waits_for_disk_and_preserves_dates', async () => {
         release = resolve;
       })
   );
-  const pending = backupRoster('r', scope, flush, signal());
+  const pending = transferRoster('r', scope, flush, signal());
   await vi.waitFor(() => expect(flush).toHaveBeenCalled());
-  expect(mocks.prepareManualBackup).not.toHaveBeenCalled();
+  expect(mocks.prepareRosterTransfer).not.toHaveBeenCalled();
   release();
   expect((await pending).status).toBe('confirmed');
   expect(JSON.parse(mocks.put.mock.calls[0][1]).roster.createdAt).toBe(roster.createdAt);
   expect(mocks.put).toHaveBeenCalledTimes(1);
-  expect(mocks.settleManualBackup).toHaveBeenCalledTimes(1);
+  expect(mocks.settleRosterTransfer).toHaveBeenCalledTimes(1);
 });
 it('flush_or_read_failure_never_consumes_a_cycle', async () => {
   await expect(
-    backupRoster(
+    transferRoster(
       'r',
       scope,
       async () => {
@@ -95,21 +95,21 @@ it('flush_or_read_failure_never_consumes_a_cycle', async () => {
       signal()
     )
   ).rejects.toThrow('disk');
-  mocks.getRoster.mockRejectedValue(Error('read'));
-  await expect(backupRoster('r', scope, async () => {}, signal())).rejects.toThrow('read');
-  expect(mocks.prepareManualBackup).not.toHaveBeenCalled();
+  mocks.getRosterStrict.mockRejectedValue(Error('read'));
+  await expect(transferRoster('r', scope, async () => {}, signal())).rejects.toThrow('read');
+  expect(mocks.prepareRosterTransfer).not.toHaveBeenCalled();
   expect(mocks.put).not.toHaveBeenCalled();
 });
 it('retries_identical_bytes_after_restart_and_keeps_concurrent_edits_local', async () => {
-  mocks.getManualBackup.mockResolvedValue({
+  mocks.getRosterSync.mockResolvedValue({
     revision: null,
     pending: { operationId, body },
     blocked: false
   });
-  mocks.getRoster.mockResolvedValue({ ...roster, name: 'Edited' });
-  await backupRoster('r', scope, async () => {}, signal());
+  mocks.getRosterStrict.mockResolvedValue({ ...roster, name: 'Edited' });
+  await transferRoster('r', scope, async () => {}, signal());
   expect(mocks.put).toHaveBeenCalledWith('r', body);
-  expect(mocks.getRoster).not.toHaveBeenCalled();
+  expect(mocks.getRosterStrict).not.toHaveBeenCalled();
   expect(mocks.put).toHaveBeenCalledTimes(1);
 });
 it.each([
@@ -122,15 +122,15 @@ it.each([
   () => Response.json({ error: 'unknown' }, { status: 400 }),
   () => Response.json({ error: 'revision_conflict' }, { status: 400 })
 ])('does_not_settle_foreign_or_proxy_response', async (response) => {
-  mocks.getManualBackup.mockResolvedValue({
+  mocks.getRosterSync.mockResolvedValue({
     revision: null,
     pending: { operationId, body },
     blocked: false
   });
   mocks.put.mockResolvedValue(response());
-  expect((await backupRoster('r', scope, async () => {}, signal())).status).toBe('uncertain');
-  expect(mocks.settleManualBackup).not.toHaveBeenCalled();
-  expect((await mocks.getManualBackup()).pending.body).toBe(body);
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('uncertain');
+  expect(mocks.settleRosterTransfer).not.toHaveBeenCalled();
+  expect((await mocks.getRosterSync()).pending.body).toBe(body);
 });
 it.each([
   [400, 'invalid_request', 'rejected'],
@@ -140,16 +140,18 @@ it.each([
   [412, 'revision_conflict', 'conflict']
 ] as const)('settles_only_contractual_refusals %s', async (status, error, expected) => {
   mocks.put.mockResolvedValue(Response.json({ error }, { status }));
-  expect((await backupRoster('r', scope, async () => {}, signal())).status).toBe(expected);
-  expect(mocks.settleManualBackup.mock.calls[0][1]).toEqual({ kind: expected });
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe(expected);
+  expect(mocks.settleRosterTransfer.mock.calls[0][1]).toEqual({
+    kind: error === 'operation_reused' ? error : expected
+  });
 });
 it('preserves_pending_after_network_failure_and_blocks_conflicts', async () => {
   mocks.put.mockRejectedValue(Error('network'));
-  expect((await backupRoster('r', scope, async () => {}, signal())).status).toBe('uncertain');
-  expect(mocks.prepareManualBackup).toHaveBeenCalledTimes(1);
-  expect(mocks.settleManualBackup).not.toHaveBeenCalled();
-  mocks.getManualBackup.mockResolvedValue({ blocked: true });
-  await expect(backupRoster('r', scope, async () => {}, signal())).rejects.toMatchObject({
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('uncertain');
+  expect(mocks.prepareRosterTransfer).toHaveBeenCalledTimes(1);
+  expect(mocks.settleRosterTransfer).not.toHaveBeenCalled();
+  mocks.getRosterSync.mockResolvedValue({ blocked: true });
+  await expect(transferRoster('r', scope, async () => {}, signal())).rejects.toMatchObject({
     code: 'conflict'
   });
   expect(mocks.put).toHaveBeenCalledTimes(1);
@@ -161,6 +163,44 @@ it('cancellation_during_a_personal_transition_drains_without_blocking_disconnect
   });
   mocks.getPersonalState.mockResolvedValue({ ...scope, transitionId: 'disconnect' });
   mocks.put.mockRejectedValue(new DOMException('cancelled', 'AbortError'));
-  expect((await backupRoster('r', scope, async () => {}, signal())).status).toBe('uncertain');
-  expect(mocks.settleManualBackup).not.toHaveBeenCalled();
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('uncertain');
+  expect(mocks.settleRosterTransfer).not.toHaveBeenCalled();
+});
+it('transfers_the_durable_queue_without_reading_another_snapshot', async () => {
+  mocks.getRosterSync.mockResolvedValue({
+    revision: null,
+    pending: null,
+    blocked: false,
+    rejection: null,
+    queued: { kind: 'upsert', roster: { ...roster, name: 'Durable' } }
+  });
+  mocks.getRosterStrict.mockRejectedValue(Error('must not read'));
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('confirmed');
+  expect(JSON.parse(mocks.put.mock.calls[0][1]).roster.name).toBe('Durable');
+});
+it('leaves_deletions_local_without_consuming_a_cycle', async () => {
+  mocks.getRosterSync.mockResolvedValue({
+    revision: null,
+    pending: null,
+    blocked: false,
+    rejection: null,
+    queued: { kind: 'delete', updatedAt: null }
+  });
+  await expect(transferRoster('r', scope, async () => {}, signal())).rejects.toMatchObject({
+    code: 'storage'
+  });
+  expect(mocks.prepareRosterTransfer).not.toHaveBeenCalled();
+  expect(mocks.put).not.toHaveBeenCalled();
+});
+it('never_retries_a_reused_operation', async () => {
+  mocks.getRosterSync.mockResolvedValue({
+    revision: null,
+    pending: { operationId, body },
+    blocked: false,
+    rejection: 'operation_reused',
+    queued: null
+  });
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('rejected');
+  expect(mocks.prepareRosterTransfer).not.toHaveBeenCalled();
+  expect(mocks.put).not.toHaveBeenCalled();
 });

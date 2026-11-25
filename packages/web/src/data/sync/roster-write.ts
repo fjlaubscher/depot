@@ -7,20 +7,20 @@ import {
   isCurrentPersonalScope,
   subscribePersonalSession
 } from '../personal-session';
-import { ManualBackupError, type SyncAvailability } from './types';
+import { SyncTransferError, type SyncAvailability } from './types';
 
-export type ManualBackupResult = {
+export type RosterTransferResult = {
   status: 'confirmed' | 'rejected' | 'conflict' | 'uncertain' | 'connection_required';
   availability: SyncAvailability;
 };
-export async function backupRoster(
+export async function transferRoster(
   id: string,
   expected: PersonalScope,
   flush: () => Promise<void>,
   signal: AbortSignal
-): Promise<ManualBackupResult> {
+): Promise<RosterTransferResult> {
   return runPersonalTask(expected, async () => {
-    if (!navigator.locks || !navigator.onLine) throw new ManualBackupError('disabled');
+    if (!navigator.locks || !navigator.onLine) throw new SyncTransferError('disabled');
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), 25000);
     const combined = AbortSignal.any([signal, timeout.signal]);
@@ -50,13 +50,19 @@ export async function backupRoster(
           combined.removeEventListener('abort', abortFlush);
         }
         combined.throwIfAborted();
-        const record = await offlineStorage.getManualBackup(id, expected);
-        if (record?.blocked) throw new ManualBackupError('conflict');
+        const record = await offlineStorage.getRosterSync(id, expected);
+        if (record?.rejection)
+          return {
+            status: 'rejected',
+            availability: await offlineStorage.getSyncAvailability(expected, Date.now())
+          };
+        if (record?.blocked) throw new SyncTransferError('conflict');
         let body = record?.pending?.body;
         if (body) parseRosterBackupRequest(JSON.parse(body));
         else {
-          const roster = await offlineStorage.getRoster(id);
-          if (!roster) throw new ManualBackupError('storage');
+          if (record?.queued?.kind === 'delete') throw new SyncTransferError('storage');
+          const roster = record?.queued?.roster ?? (await offlineStorage.getRosterStrict(id));
+          if (!roster) throw new SyncTransferError('storage');
           body = JSON.stringify(
             parseRosterBackupRequest({
               schemaVersion: 1,
@@ -69,12 +75,12 @@ export async function backupRoster(
           );
         }
         if (new TextEncoder().encode(body).byteLength > 262144)
-          throw new ManualBackupError('storage');
+          throw new SyncTransferError('storage');
         combined.throwIfAborted();
         const previousAvailability = await offlineStorage.getSyncAvailability(expected, Date.now());
         lastAvailability = previousAvailability;
-        const attempt = await offlineStorage.prepareManualBackup(id, body, expected, Date.now());
-        let status: ManualBackupResult['status'] = 'uncertain';
+        const attempt = await offlineStorage.prepareRosterTransfer(id, body, expected, Date.now());
+        let status: RosterTransferResult['status'] = 'uncertain';
         try {
           status = await withSyncSession(
             attempt,
@@ -117,7 +123,7 @@ export async function backupRoster(
                 result.operationId === attempt.operationId &&
                 result.revision === attempt.operationId
               ) {
-                await offlineStorage.settleManualBackup(
+                await offlineStorage.settleRosterTransfer(
                   attempt,
                   { kind: 'confirmed', revision: attempt.operationId },
                   session.signal
@@ -136,9 +142,14 @@ export async function backupRoster(
               if (!codes[response.status] || result.error !== codes[response.status])
                 return 'uncertain';
               if (response.status === 401) session.requireConnection();
-              const kind = response.status === 412 ? 'conflict' : 'rejected';
-              await offlineStorage.settleManualBackup(attempt, { kind }, session.signal);
-              return kind;
+              const kind =
+                response.status === 412
+                  ? 'conflict'
+                  : response.status === 409
+                    ? 'operation_reused'
+                    : 'rejected';
+              await offlineStorage.settleRosterTransfer(attempt, { kind }, session.signal);
+              return kind === 'operation_reused' ? 'rejected' : kind;
             },
             combined
           );

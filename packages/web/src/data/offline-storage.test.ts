@@ -975,7 +975,7 @@ describe('personal state transactions', () => {
       const request: any = {};
       queueMicrotask(() => {
         request.result = db;
-        request.transaction = { objectStore: () => ({ clear, delete: remove }) };
+        request.transaction = { objectStore: () => ({ clear, delete: remove, get: () => ({}) }) };
         request.onupgradeneeded({ oldVersion: 12 });
         request.onsuccess();
       });
@@ -986,7 +986,7 @@ describe('personal state transactions', () => {
     await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
     read.onsuccess();
     expect(await pending).toEqual({ ...anonymous, transitionId: null });
-    expect(global.indexedDB.open).toHaveBeenCalledWith('depot-offline', 14);
+    expect(global.indexedDB.open).toHaveBeenCalledWith('depot-offline', 15);
     expect(clear).toHaveBeenCalledTimes(2); // Only the two public catalog stores.
     expect(remove).toHaveBeenCalledWith('data-version');
   });
@@ -1028,7 +1028,9 @@ describe('manual backup commit boundary', () => {
                 ? { ...scope, transitionId: null }
                 : store === 'settings'
                   ? { syncEnabled: true }
-                  : undefined;
+                  : store === 'rosters'
+                    ? JSON.parse(body).roster
+                    : undefined;
             request.onsuccess?.();
           });
           return request;
@@ -1079,7 +1081,7 @@ describe('manual backup commit boundary', () => {
   });
   it('admission_requires_commit_and_aborts_without_confirmation', async () => {
     let resolved = false;
-    const pending = storage.prepareManualBackup('r', body, scope, Date.now()).then((v) => {
+    const pending = storage.prepareRosterTransfer('r', body, scope, Date.now()).then((v) => {
       resolved = true;
       return v;
     });
@@ -1087,7 +1089,7 @@ describe('manual backup commit boundary', () => {
     expect(resolved).toBe(false);
     tx.oncomplete();
     expect((await pending).operationId).toBe(operationId);
-    const aborted = storage.prepareManualBackup('r', body, scope, Date.now());
+    const aborted = storage.prepareRosterTransfer('r', body, scope, Date.now());
     const rejected = expect(aborted).rejects.toMatchObject({ code: 'storage' });
     await vi.waitFor(() => expect(writes.length).toBe(4));
     tx.onabort();
@@ -1097,7 +1099,7 @@ describe('manual backup commit boundary', () => {
     const controller = new AbortController();
     controller.abort();
     await expect(
-      storage.settleManualBackup(
+      storage.settleRosterTransfer(
         { scope, transferGeneration: 0, id: 'r', operationId, body },
         { kind: 'confirmed', revision: operationId },
         controller.signal

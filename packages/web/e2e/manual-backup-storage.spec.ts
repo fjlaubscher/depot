@@ -51,7 +51,7 @@ test('migration, immutable pending bytes, shared limits, rollback and disconnect
     target.evaluate(
       async ({ path, now, body }) => {
         const { offlineStorage: s } = await import(path);
-        return s.prepareManualBackup('r', body, { accountId: 'a', generation: 1 }, now);
+        return s.prepareRosterTransfer('r', body, { accountId: 'a', generation: 1 }, now);
       },
       { path, now, body: bytes }
     );
@@ -71,11 +71,11 @@ test('migration, immutable pending bytes, shared limits, rollback and disconnect
     async ({ path, first }) => {
       const { offlineStorage: s } = await import(path);
       const scope = first.scope;
-      const old = await s.getManualBackup('r', scope);
+      const old = await s.getRosterSync('r', scope);
       await s.setSyncEnabled(false);
       await s.setSyncEnabled(true);
       try {
-        await s.settleManualBackup(
+        await s.settleRosterTransfer(
           first,
           { kind: 'confirmed', revision: first.operationId },
           new AbortController().signal
@@ -84,7 +84,7 @@ test('migration, immutable pending bytes, shared limits, rollback and disconnect
       } catch (e) {
         if ((e as Error).message === 'accepted') throw e;
       }
-      if (JSON.stringify(await s.getManualBackup('r', scope)) !== JSON.stringify(old))
+      if (JSON.stringify(await s.getRosterSync('r', scope)) !== JSON.stringify(old))
         throw Error('changed');
       await s.beginPersonalTransition(scope, 'detach');
       await s.finishPersonalTransition(scope, 'detach', null);
@@ -98,7 +98,7 @@ test('migration, immutable pending bytes, shared limits, rollback and disconnect
           const r = key ? s.get(key) : s.getAll();
           r.onsuccess = () => resolve(r.result);
         });
-      if (((await read('manualBackups')) as unknown[]).length) throw Error('pending survived');
+      if (((await read('rosterSync')) as unknown[]).length) throw Error('pending survived');
       if (
         JSON.stringify(await read('rosters', 'r')) !==
         JSON.stringify(first ? JSON.parse(first.body).roster : null)
@@ -131,20 +131,30 @@ test('real transaction abort rolls back both admission and settlement; midnight 
       const initial = await s.getPersonalState();
       await s.beginPersonalTransition(initial, 'attach');
       const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const db = await new Promise<IDBDatabase>((resolve) => {
+        const open = indexedDB.open('depot-offline');
+        open.onsuccess = () => resolve(open.result);
+      });
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction('rosters', 'readwrite');
+        tx.objectStore('rosters').put(JSON.parse(body).roster);
+        tx.oncomplete = () => resolve();
+      });
+      db.close();
       const start = Date.UTC(2026, 10, 14, 23, 50);
-      const first = await s.prepareManualBackup('r', body, scope, start);
-      const old = await s.getManualBackup('r', scope);
+      const first = await s.prepareRosterTransfer('r', body, scope, start);
+      const old = await s.getRosterSync('r', scope);
       const controller = new AbortController();
       const original = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (...args: Parameters<IDBObjectStore['put']>) {
         const result = original.apply(this, args);
-        if (this.name === 'manualBackups') queueMicrotask(() => controller.abort());
+        if (this.name === 'rosterSync') queueMicrotask(() => controller.abort());
         return result;
       };
       try {
         let rejected = false;
         try {
-          await s.settleManualBackup(
+          await s.settleRosterTransfer(
             first,
             { kind: 'confirmed', revision: first.operationId },
             controller.signal
@@ -156,11 +166,11 @@ test('real transaction abort rolls back both admission and settlement; midnight 
       } finally {
         IDBObjectStore.prototype.put = original;
       }
-      if (JSON.stringify(await s.getManualBackup('r', scope)) !== JSON.stringify(old))
+      if (JSON.stringify(await s.getRosterSync('r', scope)) !== JSON.stringify(old))
         throw Error('pending lost');
       const midnight = Date.UTC(2026, 10, 15);
       try {
-        await s.prepareManualBackup('r', body, scope, midnight);
+        await s.prepareRosterTransfer('r', body, scope, midnight);
         throw Error('accepted');
       } catch (e) {
         if ((e as Error).message === 'accepted') throw e;
@@ -169,11 +179,11 @@ test('real transaction abort rolls back both admission and settlement; midnight 
       const before = await s.getSyncAvailability(scope, next);
       IDBObjectStore.prototype.put = function (...args: Parameters<IDBObjectStore['put']>) {
         const result = original.apply(this, args);
-        if (this.name === 'manualBackups') this.transaction.abort();
+        if (this.name === 'rosterSync') this.transaction.abort();
         return result;
       };
       try {
-        await s.prepareManualBackup('r', body, scope, next);
+        await s.prepareRosterTransfer('r', body, scope, next);
         throw Error('accepted');
       } catch (e) {
         if ((e as Error).message === 'accepted') throw e;
@@ -183,21 +193,21 @@ test('real transaction abort rolls back both admission and settlement; midnight 
       if (JSON.stringify(await s.getSyncAvailability(scope, next)) !== JSON.stringify(before))
         throw Error('aborted cycle retained');
       const outcomes = await Promise.allSettled([
-        s.prepareManualBackup('r', body, scope, next),
-        s.prepareManualBackup('r', body, scope, next)
+        s.prepareRosterTransfer('r', body, scope, next),
+        s.prepareRosterTransfer('r', body, scope, next)
       ]);
       if (outcomes.filter((r) => r.status === 'fulfilled').length !== 1) throw Error('shared slot');
       const admitted = (
         outcomes.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<typeof first>
       ).value;
       const committed = new AbortController();
-      await s.settleManualBackup(
+      await s.settleRosterTransfer(
         admitted,
         { kind: 'confirmed', revision: admitted.operationId },
         committed.signal
       );
       committed.abort();
-      const confirmed = await s.getManualBackup('r', scope);
+      const confirmed = await s.getRosterSync('r', scope);
       if (confirmed.revision !== admitted.operationId || confirmed.pending !== null)
         throw Error('commit undone');
       const remaining = (await s.getSyncAvailability(scope, next)).remaining;

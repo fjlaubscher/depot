@@ -4,30 +4,39 @@ import {
   parseCollectionBackupRequest,
   toSyncStoredCollection,
   parseRosterBackupDocument,
+  toSyncStoredRoster,
   parseRosterBackupRequest
 } from '@depot/core/utils/sync';
 import {
-  ManualBackupError,
+  SyncTransferError,
   type SyncReadAuthorization,
-  type ManualBackupRecord,
+  type SyncTransferRecord,
+  type RosterSyncRecord,
+  type RosterSyncChange,
+  type RosterTransferSettlement,
   type CollectionTransferRecord,
   type CollectionTransferAttempt,
   type CollectionTransferSettlement,
   type SyncAvailability,
-  type ManualBackupAttempt,
-  type ManualBackupSettlement
+  type SyncTransferAttempt
 } from './sync/types';
-import type { depot, RosterBackupDocument, CollectionBackupDocument } from '@depot/core';
+import type {
+  depot,
+  SyncStoredRoster,
+  RosterBackupDocument,
+  CollectionBackupDocument
+} from '@depot/core';
 import { mergeSettingsWithDefaults } from '@/constants/settings';
 import { normalizeDatasheetWargear } from '@depot/core/utils/wargear';
 import { normalizeUnit } from '@/contexts/roster/reducer';
 import { toStoredCollection, toStoredRoster } from '@depot/core/utils/saved';
+import { getRosterDetachments } from '@depot/core/utils/roster';
 import type { CachedFaction } from '@/types/offline';
 
 // Database configuration constants
 const DB_CONFIG = {
   NAME: 'depot-offline',
-  VERSION: 14
+  VERSION: 15
 } as const;
 
 const STORES = {
@@ -40,7 +49,7 @@ const STORES = {
   PERSONAL_STATE: 'personalState',
   SYNC_CONTROL: 'syncControl',
   SYNC_CYCLES: 'syncCycles',
-  MANUAL_BACKUPS: 'manualBackups',
+  ROSTER_SYNC: 'rosterSync',
   COLLECTION_TRANSFERS: 'collectionTransfers',
   COLLECTIONS: 'collections'
 } as const;
@@ -87,6 +96,16 @@ const normalizeRoster = (roster: depot.Roster): depot.Roster => {
     warlordUnitId: roster.warlordUnitId ?? null,
     units: roster.units.map(normalizeUnit)
   };
+};
+
+// Queue the saved shape without protocol validation: oversized local work must survive.
+const queuedRoster = (roster: depot.StoredRoster): SyncStoredRoster => {
+  const {
+    faction: _faction,
+    detachment: _detachment,
+    ...stored
+  } = toStoredRoster({ ...roster, detachments: getRosterDetachments(roster) } as depot.Roster);
+  return stored;
 };
 
 const normalizeCollection = (collection: depot.Collection): depot.Collection => {
@@ -143,9 +162,52 @@ class OfflineStorage {
         request.onupgradeneeded = (event) => {
           const db = request.result;
           const upgradeTransaction = request.transaction;
-          db.createObjectStore(STORES.COLLECTION_TRANSFERS);
-          if (event.oldVersion === 13) return;
-          for (const name of [STORES.SYNC_CONTROL, STORES.SYNC_CYCLES, STORES.MANUAL_BACKUPS]) {
+          if (!db.objectStoreNames.contains(STORES.COLLECTION_TRANSFERS))
+            db.createObjectStore(STORES.COLLECTION_TRANSFERS);
+          db.createObjectStore(STORES.ROSTER_SYNC);
+          if (db.objectStoreNames.contains('manualBackups') && upgradeTransaction) {
+            const tx = upgradeTransaction;
+            const owner = tx.objectStore(STORES.PERSONAL_STATE).get('current');
+            owner.onsuccess = () => {
+              const cursor = tx.objectStore('manualBackups').openCursor();
+              cursor.onsuccess = () => {
+                try {
+                  const entry = cursor.result;
+                  if (!entry) {
+                    db.deleteObjectStore('manualBackups');
+                    return;
+                  }
+                  const key = entry.key as [string, number, string];
+                  const record: RosterSyncRecord = {
+                    ...entry.value,
+                    queued: null,
+                    rejection: null
+                  };
+                  const copy = () => {
+                    tx.objectStore(STORES.ROSTER_SYNC).put(record, entry.key);
+                    entry.continue();
+                  };
+                  if (owner.result?.accountId === key[0] && owner.result?.generation === key[1]) {
+                    const roster = tx.objectStore(STORES.ROSTERS).get(key[2]);
+                    roster.onsuccess = () => {
+                      try {
+                        record.queued = roster.result
+                          ? { kind: 'upsert', roster: queuedRoster(roster.result) }
+                          : { kind: 'delete', updatedAt: null };
+                        copy();
+                      } catch {
+                        tx.abort();
+                      }
+                    };
+                  } else copy();
+                } catch {
+                  tx.abort();
+                }
+              };
+            };
+          }
+          if (event.oldVersion >= 13) return;
+          for (const name of [STORES.SYNC_CONTROL, STORES.SYNC_CYCLES, STORES.ROSTER_SYNC]) {
             if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
           }
 
@@ -263,7 +325,7 @@ class OfflineStorage {
     provider?: depot.Settings['syncProvider']
   ): Promise<PersonalScope> {
     return this.personalTransaction<PersonalScope>(
-      [STORES.SETTINGS, STORES.SYNC_CONTROL, STORES.MANUAL_BACKUPS, STORES.COLLECTION_TRANSFERS],
+      [STORES.SETTINGS, STORES.SYNC_CONTROL, STORES.ROSTER_SYNC, STORES.COLLECTION_TRANSFERS],
       (tx, state, done) => {
         if (!samePersonalScope(state, expected) || state.transitionId !== transitionId)
           throw new Error('Obsolete personal transition');
@@ -280,7 +342,7 @@ class OfflineStorage {
           if (state.accountId !== accountId || !!read.result?.syncEnabled !== (accountId !== null))
             this.bumpTransferGeneration(tx);
           if (state.accountId && state.accountId !== accountId)
-            tx.objectStore(STORES.MANUAL_BACKUPS).delete(
+            tx.objectStore(STORES.ROSTER_SYNC).delete(
               IDBKeyRange.bound(
                 [state.accountId, state.generation, ''],
                 [state.accountId, state.generation, '\uffff']
@@ -353,7 +415,7 @@ class OfflineStorage {
             STORES.SETTINGS,
             STORES.SYNC_CONTROL,
             STORES.SYNC_CYCLES,
-            STORES.MANUAL_BACKUPS,
+            STORES.ROSTER_SYNC,
             ...additionalStores
           ],
           'readwrite'
@@ -374,7 +436,7 @@ class OfflineStorage {
         };
         tx.onerror = tx.onabort = () => {
           cleanup();
-          reject(failure ?? new ManualBackupError('storage'));
+          reject(failure ?? new SyncTransferError('storage'));
         };
         signal?.addEventListener('abort', abort, { once: true });
         void (async () => {
@@ -389,8 +451,8 @@ class OfflineStorage {
             state.transitionId ||
             !samePersonalScope(state, expected)
           )
-            throw new ManualBackupError('scope');
-          if (!settings?.syncEnabled) throw new ManualBackupError('disabled');
+            throw new SyncTransferError('scope');
+          if (!settings?.syncEnabled) throw new SyncTransferError('disabled');
           result = await work(tx, control?.transferGeneration ?? 0);
         })().catch((error) => {
           failure = error;
@@ -398,7 +460,7 @@ class OfflineStorage {
         });
       });
     } catch (error) {
-      throw error instanceof ManualBackupError ? error : new ManualBackupError('storage');
+      throw error instanceof SyncTransferError ? error : new SyncTransferError('storage');
     }
   }
 
@@ -413,20 +475,32 @@ class OfflineStorage {
       authorization.scope,
       async (tx, generation) => {
         if (authorization.kind !== 'read' || generation !== authorization.transferGeneration)
-          throw new ManualBackupError('scope');
+          throw new SyncTransferError('scope');
         const rosters = tx.objectStore(STORES.ROSTERS);
         if (await req(rosters.get(validated.roster.id))) return 'already_present';
-        const backups = tx.objectStore(STORES.MANUAL_BACKUPS);
+        const backups = tx.objectStore(STORES.ROSTER_SYNC);
         const key = [
           authorization.scope.accountId!,
           authorization.scope.generation,
           validated.roster.id
         ];
-        const current: ManualBackupRecord | undefined = await req(backups.get(key));
-        if (current && (current.pending || current.blocked || current.revision !== null))
-          throw new ManualBackupError('conflict');
+        const current: RosterSyncRecord | undefined = await req(backups.get(key));
+        if (
+          current &&
+          (current.pending || current.queued || current.blocked || current.revision !== null)
+        )
+          throw new SyncTransferError('conflict');
         rosters.add(validated.roster);
-        backups.put({ revision: validated.revision, pending: null, blocked: false }, key);
+        backups.put(
+          {
+            revision: validated.revision,
+            pending: null,
+            blocked: false,
+            queued: null,
+            rejection: null
+          },
+          key
+        );
         return 'added';
       },
       signal,
@@ -448,7 +522,7 @@ class OfflineStorage {
       authorization.scope,
       async (tx, generation) => {
         if (authorization.kind !== 'read' || generation !== authorization.transferGeneration)
-          throw new ManualBackupError('scope');
+          throw new SyncTransferError('scope');
         const collections = tx.objectStore(STORES.COLLECTIONS);
         if (await req(collections.get(validated.collection.id))) return 'already_present';
         const backups = tx.objectStore(STORES.COLLECTION_TRANSFERS);
@@ -457,9 +531,9 @@ class OfflineStorage {
           authorization.scope.generation,
           validated.collection.id
         ];
-        const current: ManualBackupRecord | undefined = await req(backups.get(key));
+        const current: SyncTransferRecord | undefined = await req(backups.get(key));
         if (current && (current.pending || current.blocked || current.revision !== null))
-          throw new ManualBackupError('conflict');
+          throw new SyncTransferError('conflict');
         collections.add(validated.collection);
         backups.put({ revision: validated.revision, pending: null, blocked: false }, key);
         return 'added';
@@ -472,12 +546,12 @@ class OfflineStorage {
     });
   }
 
-  async getManualBackup(id: string, expected: PersonalScope): Promise<ManualBackupRecord | null> {
+  async getRosterSync(id: string, expected: PersonalScope): Promise<RosterSyncRecord | null> {
     return this.syncTransaction(
       expected,
       async (tx) =>
         (await req(
-          tx.objectStore(STORES.MANUAL_BACKUPS).get([expected.accountId!, expected.generation, id])
+          tx.objectStore(STORES.ROSTER_SYNC).get([expected.accountId!, expected.generation, id])
         )) ?? null
     );
   }
@@ -487,7 +561,7 @@ class OfflineStorage {
     transferGeneration: number,
     nowMs: number
   ): SyncAvailability {
-    if (!Number.isFinite(nowMs)) throw new ManualBackupError('storage');
+    if (!Number.isFinite(nowMs)) throw new SyncTransferError('storage');
     const today = new Date(nowMs).toISOString().slice(0, 10);
     const count = cycle && today <= cycle.day ? cycle.count : 0;
     const remaining = Math.max(0, 5 - count);
@@ -509,77 +583,118 @@ class OfflineStorage {
     );
   }
 
-  async prepareManualBackup(
+  async prepareRosterTransfer(
     id: string,
     body: string,
     expected: PersonalScope,
     nowMs: number
-  ): Promise<ManualBackupAttempt> {
-    return this.syncTransaction(expected, async (tx, generation) => {
-      const backups = tx.objectStore(STORES.MANUAL_BACKUPS);
-      const cycles = tx.objectStore(STORES.SYNC_CYCLES);
-      const key = [expected.accountId!, expected.generation, id];
-      const [record, cycle] = await Promise.all([
-        req(backups.get(key)),
-        req(cycles.get(expected.accountId!))
-      ]);
-      const current: ManualBackupRecord = record ?? {
-        revision: null,
-        pending: null,
-        blocked: false
-      };
-      if (current.blocked) throw new ManualBackupError('conflict');
-      const bytes = current.pending?.body ?? body;
-      const request = parseRosterBackupRequest(JSON.parse(bytes));
-      if (
-        request.roster.id !== id ||
-        request.expectedRevision !== current.revision ||
-        (current.pending && request.operationId !== current.pending.operationId)
-      )
-        throw new ManualBackupError('stale_base');
-      const available = this.availability(cycle, generation, nowMs);
-      if (!available.remaining || nowMs < available.nextAllowedAt)
-        throw new ManualBackupError('limit');
-      const today = new Date(nowMs).toISOString().slice(0, 10);
-      cycles.put({ day: today, count: 6 - available.remaining, last: nowMs }, expected.accountId!);
-      backups.put({ ...current, pending: { operationId: request.operationId, body: bytes } }, key);
-      return {
-        scope: expected,
-        transferGeneration: generation,
-        id,
-        operationId: request.operationId,
-        body: bytes
-      };
-    }).then((attempt) => {
+  ): Promise<SyncTransferAttempt> {
+    return this.syncTransaction(
+      expected,
+      async (tx, generation) => {
+        const backups = tx.objectStore(STORES.ROSTER_SYNC);
+        const cycles = tx.objectStore(STORES.SYNC_CYCLES);
+        const key = [expected.accountId!, expected.generation, id];
+        const [record, cycle] = await Promise.all([
+          req(backups.get(key)),
+          req(cycles.get(expected.accountId!))
+        ]);
+        const current: RosterSyncRecord = record ?? {
+          revision: null,
+          pending: null,
+          blocked: false,
+          queued: null,
+          rejection: null
+        };
+        if (current.rejection) throw new SyncTransferError('stale_base');
+        if (current.blocked) throw new SyncTransferError('conflict');
+        const bytes = current.pending?.body ?? body;
+        if (new TextEncoder().encode(bytes).byteLength > 262144)
+          throw new SyncTransferError('storage');
+        const request = parseRosterBackupRequest(JSON.parse(bytes));
+        if (!current.pending) {
+          if (current.queued?.kind === 'delete') throw new SyncTransferError('stale_base');
+          const roster =
+            current.queued?.roster ?? (await req(tx.objectStore(STORES.ROSTERS).get(id)));
+          if (!roster) throw new SyncTransferError('storage');
+          if (JSON.stringify(request.roster) !== JSON.stringify(toSyncStoredRoster(roster)))
+            throw new SyncTransferError('stale_base');
+        }
+        if (
+          request.roster.id !== id ||
+          request.expectedRevision !== current.revision ||
+          (current.pending && request.operationId !== current.pending.operationId)
+        )
+          throw new SyncTransferError('stale_base');
+        const available = this.availability(cycle, generation, nowMs);
+        if (!available.remaining || nowMs < available.nextAllowedAt)
+          throw new SyncTransferError('limit');
+        const today = new Date(nowMs).toISOString().slice(0, 10);
+        cycles.put(
+          { day: today, count: 6 - available.remaining, last: nowMs },
+          expected.accountId!
+        );
+        backups.put(
+          {
+            ...current,
+            queued: current.pending ? current.queued : null,
+            pending: { operationId: request.operationId, body: bytes }
+          },
+          key
+        );
+        return {
+          scope: expected,
+          transferGeneration: generation,
+          id,
+          operationId: request.operationId,
+          body: bytes
+        };
+      },
+      undefined,
+      [STORES.ROSTERS]
+    ).then((attempt) => {
       notifySyncState();
       return attempt;
     });
   }
 
-  async settleManualBackup(
-    attempt: ManualBackupAttempt,
-    result: ManualBackupSettlement,
+  async settleRosterTransfer(
+    attempt: SyncTransferAttempt,
+    result: RosterTransferSettlement,
     signal: AbortSignal
   ): Promise<void> {
     signal.throwIfAborted();
     return this.syncTransaction(
       attempt.scope,
       async (tx, generation) => {
-        const store = tx.objectStore(STORES.MANUAL_BACKUPS);
+        const store = tx.objectStore(STORES.ROSTER_SYNC);
         const key = [attempt.scope.accountId!, attempt.scope.generation, attempt.id];
-        const current: ManualBackupRecord | undefined = await req(store.get(key));
+        const current: RosterSyncRecord | undefined = await req(store.get(key));
         if (
           generation !== attempt.transferGeneration ||
           current?.pending?.operationId !== attempt.operationId ||
           current.pending.body !== attempt.body
         )
-          throw new ManualBackupError('scope');
+          throw new SyncTransferError('scope');
         if (result.kind === 'confirmed' && result.revision !== attempt.operationId)
-          throw new ManualBackupError('stale_base');
+          throw new SyncTransferError('stale_base');
+        if (result.kind === 'operation_reused') {
+          store.put({ ...current, rejection: 'operation_reused' }, key);
+          return;
+        }
         store.put(
           {
+            ...current,
             revision: result.kind === 'confirmed' ? result.revision : current.revision,
             pending: null,
+            queued:
+              current.queued ??
+              (result.kind === 'confirmed'
+                ? null
+                : {
+                    kind: 'upsert',
+                    roster: parseRosterBackupRequest(JSON.parse(attempt.body)).roster
+                  }),
             blocked: result.kind === 'conflict'
           },
           key
@@ -623,11 +738,11 @@ class OfflineStorage {
           pending: null,
           blocked: false
         };
-        if (current.blocked) throw new ManualBackupError('conflict');
+        if (current.blocked) throw new SyncTransferError('conflict');
         let body = current.pending?.body;
         if (!body) {
           const collection = await req(tx.objectStore(STORES.COLLECTIONS).get(id));
-          if (!collection) throw new ManualBackupError('storage');
+          if (!collection) throw new SyncTransferError('storage');
           body = JSON.stringify(
             parseCollectionBackupRequest({
               schemaVersion: 1,
@@ -640,14 +755,14 @@ class OfflineStorage {
           );
         }
         if (new TextEncoder().encode(body).byteLength > 262144)
-          throw new ManualBackupError('storage');
+          throw new SyncTransferError('storage');
         const request = parseCollectionBackupRequest(JSON.parse(body));
         if (
           request.collection.id !== id ||
           request.expectedRevision !== current.revision ||
           (current.pending && current.pending.operationId !== request.operationId)
         )
-          throw new ManualBackupError('stale_base');
+          throw new SyncTransferError('stale_base');
         store.put({ ...current, pending: { operationId: request.operationId, body } }, key);
         return {
           kind: 'collection-write',
@@ -677,16 +792,16 @@ class OfflineStorage {
       async (tx, generation) => {
         const store = tx.objectStore(STORES.COLLECTION_TRANSFERS);
         const key = [attempt.scope.accountId!, attempt.scope.generation, attempt.id];
-        const current: ManualBackupRecord | undefined = await req(store.get(key));
+        const current: SyncTransferRecord | undefined = await req(store.get(key));
         if (
           attempt.kind !== 'collection-write' ||
           generation !== attempt.transferGeneration ||
           current?.pending?.operationId !== attempt.operationId ||
           current.pending.body !== attempt.body
         )
-          throw new ManualBackupError('scope');
+          throw new SyncTransferError('scope');
         if (result.kind === 'confirmed' && result.revision !== attempt.operationId)
-          throw new ManualBackupError('stale_base');
+          throw new SyncTransferError('stale_base');
         store.put(
           {
             revision: result.kind === 'confirmed' ? result.revision : current.revision,
@@ -925,17 +1040,57 @@ class OfflineStorage {
     });
   }
 
+  private writeRoster(
+    id: string,
+    expected: PersonalScope,
+    change: RosterSyncChange,
+    write: (store: IDBObjectStore) => void
+  ): Promise<void> {
+    return this.personalTransaction<void>([STORES.ROSTERS, STORES.ROSTER_SYNC], (tx, state) => {
+      if (!samePersonalScope(state, expected)) throw new Error('Obsolete personal scope');
+      write(tx.objectStore(STORES.ROSTERS));
+      if (!state.accountId) return;
+      const store = tx.objectStore(STORES.ROSTER_SYNC);
+      const key = [state.accountId, state.generation, id];
+      const read = store.get(key);
+      read.onsuccess = () => {
+        try {
+          const current: RosterSyncRecord = read.result ?? {
+            revision: null,
+            pending: null,
+            blocked: false,
+            queued: null,
+            rejection: null
+          };
+          store.put({ ...current, queued: change }, key);
+        } catch {
+          tx.abort();
+        }
+      };
+    }).then(() => notifySyncState());
+  }
+
   // Roster Operations
   async saveRoster(roster: depot.Roster, expected: PersonalScope): Promise<void> {
-    return this.writePersonal(STORES.ROSTERS, expected, (store) => {
-      store.put(stampTimestamps(toStoredRoster(normalizeRoster(roster))));
-    });
+    const stored = stampTimestamps(toStoredRoster(normalizeRoster(roster)));
+    return this.writeRoster(
+      stored.id,
+      expected,
+      { kind: 'upsert', roster: queuedRoster(stored) },
+      (store) => {
+        store.put(stored);
+      }
+    );
+  }
+
+  async getRosterStrict(rosterId: string): Promise<depot.StoredRoster | null> {
+    const store = await this.store(STORES.ROSTERS);
+    return (await req(store.get(rosterId))) ?? null;
   }
 
   async getRoster(rosterId: string): Promise<depot.StoredRoster | null> {
     try {
-      const store = await this.store(STORES.ROSTERS);
-      return ((await req(store.get(rosterId))) as depot.StoredRoster | undefined) ?? null;
+      return await this.getRosterStrict(rosterId);
     } catch (error) {
       console.error(`Failed to get roster ${rosterId} from IndexedDB:`, error);
       return null;
@@ -953,9 +1108,14 @@ class OfflineStorage {
   }
 
   async deleteRoster(rosterId: string, expected: PersonalScope): Promise<void> {
-    return this.writePersonal(STORES.ROSTERS, expected, (store) => {
-      store.delete(rosterId);
-    });
+    return this.writeRoster(
+      rosterId,
+      expected,
+      { kind: 'delete', updatedAt: new Date().toISOString() },
+      (store) => {
+        store.delete(rosterId);
+      }
+    );
   }
 
   // Database Management

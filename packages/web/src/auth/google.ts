@@ -4,7 +4,7 @@ import {
   parseRosterListPage
 } from '@depot/core/utils/sync';
 import type {
-  ManualBackupAttempt,
+  SyncTransferAttempt,
   CollectionTransferAttempt,
   SyncReadAuthorization
 } from '@/data/sync/types';
@@ -346,7 +346,7 @@ export function renderGoogleButton(container: HTMLElement): () => void {
 }
 
 export async function withSyncSession<T>(
-  attempt: ManualBackupAttempt | CollectionTransferAttempt | SyncReadAuthorization,
+  attempt: SyncTransferAttempt | CollectionTransferAttempt | SyncReadAuthorization,
   work: (session: PrivateSyncSession) => Promise<T>,
   signal: AbortSignal
 ): Promise<T> {

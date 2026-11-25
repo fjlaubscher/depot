@@ -7,14 +7,14 @@ import {
   getPersonalSession,
   subscribeSyncState
 } from '@/data/personal-session';
-import { backupRoster, type ManualBackupResult } from '@/data/sync/manual-backup';
+import { transferRoster, type RosterTransferResult } from '@/data/sync/roster-write';
 import type { SyncAvailability } from '@/data/sync/types';
 
 export function useManualBackup(id: string, flush: () => Promise<void>) {
   const auth = useAuthContext();
   const { scope } = usePersonalSession();
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<ManualBackupResult | null>(null);
+  const [result, setResult] = useState<RosterTransferResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [availability, setAvailability] = useState<SyncAvailability | null>(null);
   const [replaying, setReplaying] = useState(false);
@@ -26,12 +26,13 @@ export function useManualBackup(id: string, flush: () => Promise<void>) {
       if (!id || !scope?.accountId || !auth.enabled) return;
       const [available, record] = await Promise.all([
         offlineStorage.getSyncAvailability(scope, Date.now()),
-        offlineStorage.getManualBackup(id, scope)
+        offlineStorage.getRosterSync(id, scope)
       ]);
       if (signal.aborted || !isCurrentPersonalScope(scope)) return;
       setAvailability(available);
       if (!running.current) setReplaying(!!record?.pending);
-      if (record?.blocked) setResult({ status: 'conflict', availability: available });
+      if (record?.rejection) setResult({ status: 'rejected', availability: available });
+      else if (record?.blocked) setResult({ status: 'conflict', availability: available });
     },
     [id, scope, auth.enabled]
   );
@@ -92,7 +93,7 @@ export function useManualBackup(id: string, flush: () => Promise<void>) {
         setResult({ status: 'connection_required', availability: availability! });
         return;
       }
-      const next = await backupRoster(id, scope, flush, controller.signal);
+      const next = await transferRoster(id, scope, flush, controller.signal);
       if (
         !controller.signal.aborted &&
         isCurrentPersonalScope(scope) &&

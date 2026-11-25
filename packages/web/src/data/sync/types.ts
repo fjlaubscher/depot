@@ -1,24 +1,32 @@
+import type { SyncStoredRoster } from '@depot/core';
 import type { PersonalScope } from '../offline-storage';
-export type ManualBackupRecord = {
+export type SyncTransferRecord = {
   revision: string | null;
   pending: { operationId: string; body: string } | null;
   blocked: boolean;
 };
+export type RosterSyncChange =
+  { kind: 'upsert'; roster: SyncStoredRoster } | { kind: 'delete'; updatedAt: string | null };
+export type RosterSyncRecord = SyncTransferRecord & {
+  queued: RosterSyncChange | null;
+  rejection: 'operation_reused' | null;
+};
+export type RosterTransferSettlement = SyncTransferSettlement | { kind: 'operation_reused' };
 export type SyncAvailability = {
   transferGeneration: number;
   remaining: number;
   nextAllowedAt: number;
 };
-export type ManualBackupAttempt = {
+export type SyncTransferAttempt = {
   scope: PersonalScope;
   transferGeneration: number;
   id: string;
   operationId: string;
   body: string;
 };
-export type ManualBackupSettlement =
+export type SyncTransferSettlement =
   { kind: 'confirmed'; revision: string } | { kind: 'rejected' } | { kind: 'conflict' };
-export class ManualBackupError extends Error {
+export class SyncTransferError extends Error {
   constructor(public code: 'storage' | 'scope' | 'disabled' | 'limit' | 'conflict' | 'stale_base') {
     super(code);
   }
@@ -29,6 +37,6 @@ export type SyncReadAuthorization = {
   transferGeneration: number;
 };
 
-export type CollectionTransferAttempt = ManualBackupAttempt & { kind: 'collection-write' };
-export type CollectionTransferRecord = ManualBackupRecord;
-export type CollectionTransferSettlement = ManualBackupSettlement;
+export type CollectionTransferAttempt = SyncTransferAttempt & { kind: 'collection-write' };
+export type CollectionTransferRecord = SyncTransferRecord;
+export type CollectionTransferSettlement = SyncTransferSettlement;

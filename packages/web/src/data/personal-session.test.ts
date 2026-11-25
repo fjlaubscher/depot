@@ -194,3 +194,21 @@ it('cleans up an abort occurring during the barrier commit before flushing edito
   expect(storage.cancelPersonalTransition).toHaveBeenCalled();
   expect(storage.finishPersonalTransition).not.toHaveBeenCalled();
 });
+
+it('drains an admitted save before disconnecting a bound account', async () => {
+  const bound = { accountId: 'a', generation: 1, transitionId: null };
+  storage.getPersonalState.mockResolvedValue(bound);
+  storage.finishPersonalTransition.mockImplementation(async () => {
+    storage.getPersonalState.mockResolvedValue({ ...initial, generation: 2 });
+    return { accountId: null, generation: 2 };
+  });
+  await session.initializePersonalSession();
+  const save = deferred();
+  const saving = session.runPersonalTask(bound, () => save.promise);
+  const disconnecting = session.changePersonalAccount(null);
+  await vi.waitFor(() => expect(session.getPersonalSession().status).toBe('pausing'));
+  expect(storage.finishPersonalTransition).not.toHaveBeenCalled();
+  save.resolve();
+  await Promise.all([saving, disconnecting]);
+  expect(session.getPersonalSession().scope).toEqual({ accountId: null, generation: 2 });
+});

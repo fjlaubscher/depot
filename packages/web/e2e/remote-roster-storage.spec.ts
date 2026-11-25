@@ -69,7 +69,7 @@ test('preserves_remote_identity_dates_and_revision_across_tabs', async ({ page, 
     async ({ path, document, authorization }) => {
       const { offlineStorage: s } = await import(path);
       const stored = await s.getRoster('remote');
-      const record = await s.getManualBackup('remote', authorization.scope);
+      const record = await s.getRosterSync('remote', authorization.scope);
       const refreshPath = '/src/utils/refresh-user-data.ts';
       const { hydrateRoster, rebindRosterUnits } = await import(refreshPath);
       const getDatasheet = async () => null;
@@ -109,7 +109,13 @@ test('preserves_remote_identity_dates_and_revision_across_tabs', async ({ page, 
   expect(result.stored).toEqual(document.roster);
   expect(result.after).toEqual(document.roster);
   expect(result.replay).toBe('already_present');
-  expect(result.record).toEqual({ revision: document.revision, pending: null, blocked: false });
+  expect(result.record).toEqual({
+    revision: document.revision,
+    pending: null,
+    blocked: false,
+    queued: null,
+    rejection: null
+  });
   expect(result.undated).not.toHaveProperty('createdAt');
   expect(result.undated).not.toHaveProperty('updatedAt');
 });
@@ -142,7 +148,7 @@ test('rolls_back_and_preserves_local_work_and_session_boundaries', async ({ page
       const key = [authorization.scope.accountId, authorization.scope.generation, 'remote'];
       const original = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (...args: Parameters<IDBObjectStore['put']>) {
-        if (this.name === 'manualBackups')
+        if (this.name === 'rosterSync')
           throw new DOMException('Injected write failure', 'QuotaExceededError');
         return original.apply(this, args);
       };
@@ -154,7 +160,7 @@ test('rolls_back_and_preserves_local_work_and_session_boundaries', async ({ page
       }
       const afterRollback = {
         roster: await s.getRoster('remote'),
-        record: await s.getManualBackup('remote', authorization.scope)
+        record: await s.getRosterSync('remote', authorization.scope)
       };
       const conflicts = [];
       for (const record of [
@@ -162,11 +168,11 @@ test('rolls_back_and_preserves_local_work_and_session_boundaries', async ({ page
         { revision: null, pending: null, blocked: true },
         { revision: document.revision, pending: null, blocked: false }
       ]) {
-        await write('manualBackups', record, key);
+        await write('rosterSync', record, key);
         conflicts.push(await fails(apply()));
       }
-      const tx = db.transaction('manualBackups', 'readwrite');
-      tx.objectStore('manualBackups').delete(key);
+      const tx = db.transaction('rosterSync', 'readwrite');
+      tx.objectStore('rosterSync').delete(key);
       await new Promise<void>((resolve) => {
         tx.oncomplete = () => resolve();
       });

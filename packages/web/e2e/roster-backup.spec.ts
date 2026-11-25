@@ -93,10 +93,10 @@ test('real Pages backup, replacement, interrupted response and identical replay 
           r.onsuccess = () => resolve(r.result);
         });
         const value = await new Promise<any>((resolve) => {
-          const tx = db.transaction(['personalState', 'manualBackups']);
+          const tx = db.transaction(['personalState', 'rosterSync']);
           const r = tx.objectStore('personalState').get('current');
           r.onsuccess = () => {
-            const read = tx.objectStore('manualBackups').get([accountId, r.result.generation, id]);
+            const read = tx.objectStore('rosterSync').get([accountId, r.result.generation, id]);
             read.onsuccess = () => resolve(read.result);
           };
         });
@@ -217,7 +217,7 @@ test('real Pages backup, replacement, interrupted response and identical replay 
             r.onsuccess = () => resolve(r.result);
           });
           const pending = await new Promise<any[]>((resolve) => {
-            const r = db.transaction('manualBackups').objectStore('manualBackups').getAll();
+            const r = db.transaction('rosterSync').objectStore('rosterSync').getAll();
             r.onsuccess = () => resolve(r.result);
           });
           db.close();

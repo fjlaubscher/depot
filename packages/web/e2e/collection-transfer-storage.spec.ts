@@ -26,7 +26,15 @@ test('upgrades_v13_without_data_loss_and_snapshots_pending_attempts', async ({ p
     await new Promise<void>((resolve) => {
       const tx = db.transaction(Array.from(db.objectStoreNames), 'readwrite');
       tx.objectStore('collections').put(collection);
-      tx.objectStore('rosters').put({ id: 'c', name: 'Army' });
+      tx.objectStore('rosters').put({
+        id: 'c',
+        name: 'Army',
+        factionId: 'SM',
+        units: [],
+        detachments: [],
+        enhancements: [],
+        points: { current: 0, max: 2000 }
+      });
       tx.objectStore('factionIndex').put({ slug: 'sm', name: 'SM' });
       tx.objectStore('datasheets').put({ id: 'ds' }, 'ds');
       tx.objectStore('factionManifests').put({ name: 'SM' }, 'sm');
@@ -74,7 +82,7 @@ test('upgrades_v13_without_data_loss_and_snapshots_pending_attempts', async ({ p
         read('userData', 'data-version'),
         read('userData', 'bookmarks'),
         read('rosters', 'c'),
-        read('manualBackups', ['a', 1, 'c'])
+        read('rosterSync', ['a', 1, 'c'])
       ]);
       await new Promise<void>((resolve) => {
         const tx = db.transaction('collections', 'readwrite');
@@ -153,15 +161,40 @@ test('upgrades_v13_without_data_loss_and_snapshots_pending_attempts', async ({ p
     },
     { path, first }
   );
-  expect(result.version).toBe(14);
+  expect(result.version).toBe(15);
   expect(result.snapshots).toEqual([
     { slug: 'sm', name: 'SM' },
     { id: 'ds' },
     { name: 'SM' },
     'v1',
     ['b'],
-    { id: 'c', name: 'Army' },
-    { revision: null, pending: null, blocked: true }
+    {
+      id: 'c',
+      name: 'Army',
+      factionId: 'SM',
+      units: [],
+      detachments: [],
+      enhancements: [],
+      points: { current: 0, max: 2000 }
+    },
+    {
+      revision: null,
+      pending: null,
+      blocked: true,
+      rejection: null,
+      queued: {
+        kind: 'upsert',
+        roster: {
+          id: 'c',
+          name: 'Army',
+          factionId: 'SM',
+          units: [],
+          detachments: [],
+          enhancements: [],
+          points: { current: 0, max: 2000 }
+        }
+      }
+    }
   ]);
   expect(result.replay).toEqual(first);
   for (const key of [
