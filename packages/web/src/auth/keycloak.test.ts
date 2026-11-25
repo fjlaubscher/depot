@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
     onTokenExpired: undefined as (() => void) | undefined
   },
   construct: vi.fn(),
+  pushQueuedRosters: vi.fn(),
+  hasPendingCollectionTransfers: vi.fn(),
   getSettings: vi.fn(),
   getSyncAvailability: vi.fn(),
   setSyncEnabled: vi.fn(),
@@ -25,8 +27,11 @@ vi.mock('keycloak-js', () => ({
     }
   }
 }));
+vi.mock('@/data/sync/roster-write', () => ({ pushQueuedRosters: mocks.pushQueuedRosters }));
 vi.mock('@/data/offline-storage', () => ({ offlineStorage: mocks }));
 const local = vi.hoisted(() => ({
+  status: 'ready',
+  permitValid: true,
   scope: { accountId: null as string | null, generation: 0 },
   listener: undefined as (() => void) | undefined,
   syncListener: undefined as (() => void) | undefined
@@ -36,8 +41,9 @@ vi.mock('@/data/personal-session', () => ({
     local.syncListener = fn;
     return () => {};
   },
+  isDisconnectPermitValid: () => local.permitValid,
   initializePersonalSession: async () => {},
-  getPersonalSession: () => ({ scope: local.scope }),
+  getPersonalSession: () => ({ scope: local.scope, status: local.status }),
   isCurrentPersonalScope: (scope: { generation: number }) =>
     scope.generation === local.scope.generation,
   subscribePersonalSession: (fn: () => void) => {
@@ -51,6 +57,8 @@ const identity = { accountId: 'a'.repeat(64) };
 beforeEach(async () => {
   vi.resetModules();
   vi.resetAllMocks();
+  local.status = 'ready';
+  local.permitValid = true;
   local.scope = { accountId: null, generation: 0 };
   vi.stubEnv('VITE_SYNC_AUTH_PROVIDER', 'keycloak');
   vi.stubEnv('VITE_KEYCLOAK_URL', 'http://localhost:8080');
@@ -392,7 +400,12 @@ it('disconnects to anonymous and retains disabled state after detach commit fail
     Object.assign(new Error('storage'), { code: 'storage' })
   );
   await auth.disconnect();
-  expect(mocks.changePersonalAccount).toHaveBeenCalledWith(null);
+  expect(mocks.changePersonalAccount).toHaveBeenCalledWith(
+    null,
+    undefined,
+    undefined,
+    expect.any(Function)
+  );
   expect(mocks.setSyncEnabled).toHaveBeenCalledWith(false);
   expect(auth.getAuthState()).toMatchObject({ enabled: false, identity: null, error: 'storage' });
 });
@@ -641,4 +654,102 @@ it('restricts_collection_capabilities', async () => {
   await expect(
     auth.withSyncSession(kindless, (session) => session.putRoster('r', body), signal)
   ).rejects.toThrow();
+});
+
+it('disconnectPushesBeforeClearingCredentialsAndAlwaysDisablesOnPurgeFailure', async () => {
+  await auth.connect();
+
+  local.scope = { accountId: identity.accountId, generation: 1 };
+  mocks.hasPendingCollectionTransfers.mockResolvedValue(false);
+  let during: unknown;
+  mocks.pushQueuedRosters.mockImplementation(async () => {
+    during = auth.getAuthState();
+    return { confirmed: 1, remaining: 0, blocked: 0, stop: 'complete' };
+  });
+  mocks.changePersonalAccount.mockImplementation(async (_account, _provider, _signal, callback) => {
+    expect(callback).toBeTypeOf('function');
+    await callback({ scope: local.scope, transitionId: 't', signal: new AbortController().signal });
+    throw Object.assign(Error('purge'), { code: 'storage' });
+  });
+  await auth.disconnect();
+  expect(mocks.pushQueuedRosters).toHaveBeenCalledOnce();
+  expect(during).toMatchObject({ enabled: true, identity });
+  expect(auth.getAuthState()).toMatchObject({ enabled: false, identity: null, error: 'storage' });
+});
+it('doesNotReconnectExpiredSessionDuringFinalDisconnect', async () => {
+  await auth.connect();
+  local.scope = { accountId: identity.accountId, generation: 0 };
+  mocks.getSyncAvailability.mockResolvedValue({ transferGeneration: 0 });
+  Object.assign(mocks.sdk, { tokenParsed: { exp: Math.floor(Date.now() / 1000) - 1 } });
+  const updates = mocks.sdk.updateToken.mock.calls.length;
+  await expect(
+    auth.withSyncSession(
+      { kind: 'read', scope: local.scope, transferGeneration: 0 },
+      (session) => session.getRoster('r'),
+      new AbortController().signal,
+      { scope: local.scope, transitionId: 't', signal: new AbortController().signal }
+    )
+  ).rejects.toThrow('connection_required');
+  expect(mocks.sdk.updateToken).toHaveBeenCalledTimes(updates);
+  Reflect.deleteProperty(mocks.sdk, 'tokenParsed');
+});
+it('keepsUnconfirmedWarningAndSkipsRedirectWhenSessionStorageIsUnavailable', async () => {
+  await auth.connect();
+  local.scope = { accountId: identity.accountId, generation: 0 };
+  mocks.sdk.createLogoutUrl.mockReturnValue('http://localhost:8080/logout');
+  mocks.hasPendingCollectionTransfers.mockResolvedValue(true);
+  mocks.pushQueuedRosters.mockResolvedValue({
+    confirmed: 0,
+    remaining: 0,
+    blocked: 0,
+    stop: 'complete'
+  });
+  mocks.changePersonalAccount.mockImplementation(async (_account, _provider, _signal, callback) => {
+    await callback({ scope: local.scope, transitionId: 't', signal: new AbortController().signal });
+  });
+  const store = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw Error('unavailable');
+  });
+  await auth.disconnect();
+  expect(auth.getAuthState()).toMatchObject({
+    enabled: false,
+    identity: null,
+    error: 'logout',
+    disconnectUnconfirmed: true
+  });
+  expect(location.pathname).toBe('/settings');
+  expect(mocks.sdk.token).toBe('');
+  store.mockRestore();
+});
+
+it('preservesOnlyAValidFinalTransferAcrossRepeatedPauseNotifications', async () => {
+  await auth.connect();
+  Object.assign(mocks.sdk, { tokenParsed: { exp: Math.floor(Date.now() / 1000) + 300 } });
+
+  local.scope = { accountId: identity.accountId, generation: 0 };
+  mocks.getSyncAvailability.mockResolvedValue({ transferGeneration: 0 });
+  const gate = Promise.withResolvers<void>();
+  let active: AbortSignal | undefined;
+  const pending = auth.withSyncSession(
+    { kind: 'read', scope: local.scope, transferGeneration: 0 },
+    async (session) => {
+      active = session.signal;
+      await gate.promise;
+      session.signal.throwIfAborted();
+    },
+    new AbortController().signal,
+    { scope: local.scope, transitionId: 't', signal: new AbortController().signal }
+  );
+  const rejected = expect(pending).rejects.toBeDefined();
+  await vi.waitFor(() => expect(active).toBeDefined());
+  local.status = 'pausing';
+  local.listener!();
+  const preserved = !active!.aborted;
+  local.permitValid = false;
+  local.listener!();
+  expect(active!.aborted).toBe(true);
+  gate.resolve();
+  await rejected;
+  expect(preserved).toBe(true);
+  Reflect.deleteProperty(mocks.sdk, 'tokenParsed');
 });

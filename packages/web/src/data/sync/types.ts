@@ -40,3 +40,13 @@ export type SyncReadAuthorization = {
 export type CollectionTransferAttempt = SyncTransferAttempt & { kind: 'collection-write' };
 export type CollectionTransferRecord = SyncTransferRecord;
 export type CollectionTransferSettlement = SyncTransferSettlement;
+
+export type DisconnectPermit = {
+  scope: PersonalScope;
+  transitionId: string;
+  signal: AbortSignal;
+};
+export type SyncCycleAuthorization = SyncReadAuthorization & {
+  cycleId: string;
+  signal: AbortSignal;
+};

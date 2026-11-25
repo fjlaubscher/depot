@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { usePersonalSession } from '@/contexts/personal/context';
 import type { depot } from '@depot/core';
 import { useTranslation } from 'react-i18next';
@@ -29,6 +29,17 @@ const Settings = () => {
   const auth = useAuthContext();
   const personal = usePersonalSession();
   const [busy, setBusy] = useState(false);
+  const [disconnectWarning, setDisconnectWarning] = useState(false);
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('depot-sync-disconnect-unconfirmed')) {
+        setDisconnectWarning(true);
+        sessionStorage.removeItem('depot-sync-disconnect-unconfirmed');
+      }
+    } catch {
+      /* The provider retains the warning in memory if storage is unavailable. */
+    }
+  }, []);
   const saving = personal.status === 'pausing';
   const command = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -178,6 +189,11 @@ const Settings = () => {
                 <p className="text-sm text-body">{t('sync.google')}</p>
                 <GoogleSignIn />
               </>
+            )}
+            {(disconnectWarning || auth.disconnectUnconfirmed) && (
+              <p role="alert" className="text-sm text-body">
+                {t('sync.disconnectUnconfirmed')}
+              </p>
             )}
             {auth.error && (
               <p role="alert" className="text-sm text-body">

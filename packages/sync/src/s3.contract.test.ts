@@ -70,6 +70,34 @@ it.skipIf(process.env.SYNC_S3_CONTRACT !== 'true')(
       expect(await store.put(key, 'exists', null)).toBe('precondition_failed');
       expect(await store.get(key)).toEqual(current);
       expect(await store.put(`${key}-absent`, 'missing', current.etag)).toBe('precondition_failed');
+      const rosterDocument = JSON.stringify({
+        schemaVersion: 1,
+        kind: 'roster',
+        edition: 'wh40k11ed',
+        revision: '12345678-1234-4123-8123-123456789abc',
+        roster: { id: 'r', name: 'Private content' }
+      });
+      expect(await store.put(key, rosterDocument, current.etag)).toBe('written');
+      const full = (await store.get(key))!;
+      const marker = JSON.stringify({
+        schemaVersion: 1,
+        kind: 'roster',
+        edition: 'wh40k11ed',
+        revision: '12345678-1234-4123-8123-123456789abd',
+        id: 'r',
+        deleted: true,
+        updatedAt: null
+      });
+      const deletionRace = await Promise.all([
+        store.put(key, marker, full.etag),
+        other.put(key, rosterDocument + ' ', full.etag)
+      ]);
+      expect([...deletionRace].sort()).toEqual(['precondition_failed', 'written']);
+      const winner = (await store.get(key))!;
+      if (deletionRace[0] !== 'written')
+        expect(await store.put(key, marker, winner.etag)).toBe('written');
+      expect((await store.get(key))!.body).toBe(marker);
+      expect((await store.list(key.slice(0, key.lastIndexOf('/') + 1))).keys).toContain(key);
       const versions = await signed(`${bucketUrl}?versions&prefix=${encodeURIComponent(key)}`);
       expect(versions.ok).toBe(true);
       const xml = await versions.text();

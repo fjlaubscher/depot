@@ -53,6 +53,7 @@
     "quota": "{{usage}} MB used of {{quota}} MB available"
   },
   "sync": {
+    "disconnectUnconfirmed": "Signed out. Some changes could not be confirmed on the server.",
     "title": "Account connection",
     "local": "Your data stays on this device. Local use remains available.",
     "unconfigured": "Account connection is not configured.",

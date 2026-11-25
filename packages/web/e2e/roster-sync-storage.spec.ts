@@ -205,6 +205,7 @@ test('new database queues only owned mutations and keeps newer edits through eve
   page,
   context
 }) => {
+  await page.clock.setFixedTime(new Date('2026-11-25T12:00:00.000Z'));
   await page.goto('/data/index.json');
   await page.evaluate(
     async ({ path, roster, operationId }) => {

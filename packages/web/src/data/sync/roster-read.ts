@@ -1,5 +1,5 @@
-import type { RosterBackupDocument, RosterListPage } from '@depot/core';
-import { parseRosterBackupDocument, parseRosterListPage } from '@depot/core/utils/sync';
+import type { RosterRemoteState, RosterListPage } from '@depot/core';
+import { parseRosterRemoteState, parseRosterListPage } from '@depot/core/utils/sync';
 import type { PrivateSyncSession } from '@/auth/keycloak';
 
 export class RosterReadError extends Error {
@@ -85,7 +85,7 @@ export async function readRosterPage(
 export async function readRemoteRoster(
   session: PrivateSyncSession,
   id: string
-): Promise<{ status: 'found'; document: RosterBackupDocument } | { status: 'missing' }> {
+): Promise<{ status: 'found'; document: RosterRemoteState } | { status: 'missing' }> {
   const response = await session.getRoster(id);
   const value = await read(response, session);
   if (response.status === 404) return { status: 'missing' };
@@ -101,8 +101,8 @@ export async function readRemoteRoster(
     if (value.edition !== 'wh40k11ed') throw new RosterReadError('incompatible_edition');
   }
   try {
-    const document = parseRosterBackupDocument(value);
-    if (document.roster.id !== id) throw Error();
+    const document = parseRosterRemoteState(value);
+    if (('roster' in document ? document.roster.id : document.id) !== id) throw Error();
     return { status: 'found', document };
   } catch {
     throw new RosterReadError('invalid_response');

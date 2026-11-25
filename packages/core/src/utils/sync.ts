@@ -2,6 +2,8 @@ import type { StoredRoster, StoredCollection, StoredCollectionUnit } from '../ty
 import type {
   RosterBackupRequest,
   RosterBackupDocument,
+  RosterWriteRequest,
+  RosterRemoteState,
   SyncStoredRoster,
   CollectionBackupRequest,
   CollectionBackupDocument,
@@ -226,6 +228,63 @@ export function parseRosterBackupDocument(value: unknown): RosterBackupDocument 
     edition: 'wh40k11ed',
     revision: uuid(v.revision),
     roster: parseRoster(v.roster)
+  };
+}
+
+function deletion(value: unknown, keys: string[]) {
+  const v = object(value, [
+    'schemaVersion',
+    'kind',
+    'edition',
+    'id',
+    'deleted',
+    'updatedAt',
+    ...keys
+  ]);
+  if (
+    v.schemaVersion !== 1 ||
+    v.kind !== 'roster' ||
+    v.edition !== 'wh40k11ed' ||
+    v.deleted !== true
+  )
+    invalid();
+  return {
+    schemaVersion: 1 as const,
+    kind: 'roster' as const,
+    edition: 'wh40k11ed' as const,
+    id: id(v.id),
+    deleted: true as const,
+    updatedAt: v.updatedAt === null ? null : date(v.updatedAt)
+  };
+}
+export function parseRosterWriteRequest(value: unknown): RosterWriteRequest {
+  if (!value || typeof value !== 'object' || !('deleted' in value))
+    return parseRosterBackupRequest(value);
+  const base = deletion(value, ['operationId', 'expectedRevision']);
+  const v = value as Record<string, unknown>;
+  return {
+    schemaVersion: base.schemaVersion,
+    kind: base.kind,
+    edition: base.edition,
+    operationId: uuid(v.operationId),
+    expectedRevision: v.expectedRevision === null ? null : uuid(v.expectedRevision),
+    id: base.id,
+    deleted: true,
+    updatedAt: base.updatedAt
+  };
+}
+export function parseRosterRemoteState(value: unknown): RosterRemoteState {
+  if (!value || typeof value !== 'object' || !('deleted' in value))
+    return parseRosterBackupDocument(value);
+  const base = deletion(value, ['revision']);
+  return {
+    schemaVersion: base.schemaVersion,
+    kind: base.kind,
+    edition: base.edition,
+    revision: uuid((value as Record<string, unknown>).revision),
+    id: base.id,
+    deleted: true,
+    updatedAt: base.updatedAt
   };
 }
 

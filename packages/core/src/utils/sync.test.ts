@@ -8,6 +8,8 @@ import {
   parseRosterListPage,
   parseRosterBackupRequest,
   parseRosterBackupDocument,
+  parseRosterWriteRequest,
+  parseRosterRemoteState,
   toSyncStoredRoster
 } from './sync.js';
 const operationId = '12345678-1234-4123-8123-123456789abc';
@@ -28,6 +30,57 @@ const request = () => ({
   operationId,
   expectedRevision: null,
   roster: structuredClone(roster)
+});
+const deletion = () => ({
+  schemaVersion: 1,
+  kind: 'roster',
+  edition: 'wh40k11ed',
+  operationId,
+  expectedRevision: null,
+  id: 'list',
+  deleted: true,
+  updatedAt: null
+});
+it('acceptsLegacyRosterWriteBytes', () => {
+  const body = JSON.stringify(parseRosterBackupRequest(request()));
+  expect(JSON.stringify(parseRosterWriteRequest(JSON.parse(body)))).toBe(body);
+});
+it('parsesDeletionWithUnknownDate', () => {
+  expect(parseRosterWriteRequest(deletion())).toEqual(deletion());
+  const { operationId: revision, expectedRevision, ...value } = deletion();
+  expect(expectedRevision).toBeNull();
+  expect(parseRosterRemoteState({ ...value, revision })).toEqual({
+    schemaVersion: 1,
+    kind: 'roster',
+    edition: 'wh40k11ed',
+    revision,
+    id: 'list',
+    deleted: true,
+    updatedAt: null
+  });
+  expect(parseRosterWriteRequest({ ...deletion(), updatedAt: roster.createdAt })).toHaveProperty(
+    'updatedAt',
+    roster.createdAt
+  );
+});
+it('rejectsMixedRosterAndDeletion', () => {
+  expect(() => parseRosterWriteRequest({ ...deletion(), roster })).toThrow();
+  expect(() => parseRosterBackupRequest(deletion())).toThrow();
+  expect(() => parseRosterBackupDocument({ ...deletion(), revision: operationId })).toThrow();
+});
+it('rejectsInvalidDeletionDateAndExtraFields', () => {
+  for (const change of [
+    { updatedAt: undefined },
+    { updatedAt: '2026-02-30T00:00:00.000Z' },
+    { updatedAt: '2026-11-25' },
+    { id: '../list' },
+    { deleted: false },
+    { operationId: 'invalid' },
+    { expectedRevision: 'invalid' },
+    { extra: true }
+  ]) {
+    expect(() => parseRosterWriteRequest({ ...deletion(), ...change })).toThrow();
+  }
 });
 it('projects_without_mutation_and_preserves_dates_and_legacy_detachment', () => {
   const input = {

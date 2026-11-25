@@ -6,9 +6,11 @@ import {
 import type {
   SyncTransferAttempt,
   CollectionTransferAttempt,
-  SyncReadAuthorization
+  SyncReadAuthorization,
+  DisconnectPermit
 } from '@/data/sync/types';
 import {
+  isDisconnectPermitValid,
   subscribeSyncState,
   changePersonalAccount,
   initializePersonalSession,
@@ -38,6 +40,7 @@ export type AuthState = {
   status: AuthStatus;
   enabled: boolean;
   identity: SyncIdentity | null;
+  disconnectUnconfirmed?: boolean;
   error: 'login' | 'identity' | 'storage' | 'logout' | 'account' | 'transition' | null;
 };
 const configuration = (() => {
@@ -90,8 +93,13 @@ let initialization: Promise<void> | undefined;
 let connection: Promise<void> | undefined;
 let generation = 0;
 const transfers = new Set<AbortController>();
-const abortTransfers = () => {
-  transfers.forEach((controller) => controller.abort());
+const finalTransfers = new WeakMap<AbortController, DisconnectPermit>();
+const abortTransfers = (preserveFinal = false) => {
+  transfers.forEach((controller) => {
+    const permit = finalTransfers.get(controller);
+    if (!preserveFinal || !permit || !isDisconnectPermitValid(permit, permit.scope))
+      controller.abort();
+  });
 };
 let request: AbortController | undefined;
 let binding: Promise<void> | undefined;
@@ -99,7 +107,7 @@ let bindingController: AbortController | undefined;
 let localGeneration: number | undefined;
 subscribePersonalSession(() => {
   if (getPersonalSession().status === 'pausing' || getPersonalSession().status === 'error')
-    abortTransfers();
+    abortTransfers(getPersonalSession().status === 'pausing');
   const scope = getPersonalSession().scope;
   if (state.identity && scope?.generation !== localGeneration) {
     ++generation;
@@ -306,6 +314,29 @@ export function connect(): Promise<void> {
   return connection;
 }
 async function stop(logout: boolean) {
+  let detachError: AuthState['error'] = null;
+  let disconnectUnconfirmed = false;
+  if (logout) {
+    request?.abort();
+    bindingController?.abort();
+    try {
+      await binding?.catch(() => {});
+      await changePersonalAccount(null, undefined, undefined, async (permit) => {
+        disconnectUnconfirmed = true;
+        const legacy = await offlineStorage.hasPendingCollectionTransfers(
+          permit.scope,
+          permit.signal,
+          permit
+        );
+        const { pushQueuedRosters } = await import('@/data/sync/roster-write');
+        const summary = await pushQueuedRosters(permit.scope, permit.signal, permit);
+        if (isDisconnectPermitValid(permit, permit.scope))
+          disconnectUnconfirmed = legacy || summary.remaining > 0 || summary.stop !== 'complete';
+      });
+    } catch (error) {
+      detachError = personalError(error);
+    }
+  }
   ++generation;
   abortTransfers();
   request?.abort();
@@ -314,7 +345,8 @@ async function stop(logout: boolean) {
     status: configuration ? 'disabled' : 'unconfigured',
     enabled: false,
     identity: null,
-    error: null
+    error: detachError,
+    disconnectUnconfirmed
   });
   let logoutUrl: string | undefined;
   try {
@@ -327,12 +359,20 @@ async function stop(logout: boolean) {
   try {
     await binding?.catch(() => {});
     await offlineStorage.setSyncEnabled(false);
-    if (logout) await changePersonalAccount(null);
   } catch (error) {
     publish({ error: personalError(error) });
     return;
   }
+  if (detachError) return;
   if (logoutUrl) {
+    if (disconnectUnconfirmed) {
+      try {
+        sessionStorage.setItem('depot-sync-disconnect-unconfirmed', '1');
+      } catch {
+        publish({ error: 'logout' });
+        return;
+      }
+    }
     if (!navigator.onLine) {
       publish({ error: 'logout' });
       return;
@@ -350,11 +390,16 @@ export const disconnect = () => stop(true);
 export async function withSyncSession<T>(
   attempt: SyncTransferAttempt | CollectionTransferAttempt | SyncReadAuthorization,
   work: (session: PrivateSyncSession) => Promise<T>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  disconnect?: DisconnectPermit
 ): Promise<T> {
   const id = generation;
   const controller = new AbortController();
-  const combined = AbortSignal.any([signal, controller.signal]);
+  const combined = AbortSignal.any([
+    signal,
+    controller.signal,
+    ...(disconnect ? [disconnect.signal] : [])
+  ]);
   const check = () => {
     combined.throwIfAborted();
     if (
@@ -362,13 +407,25 @@ export async function withSyncSession<T>(
       !state.enabled ||
       state.status !== 'connected' ||
       state.identity?.accountId !== attempt.scope.accountId ||
-      !isCurrentPersonalScope(attempt.scope)
+      !isCurrentPersonalScope(attempt.scope) ||
+      (getPersonalSession().status === 'pausing' &&
+        (!disconnect || !isDisconnectPermitValid(disconnect, attempt.scope))) ||
+      (disconnect && !isDisconnectPermitValid(disconnect, attempt.scope))
     )
       throw new Error('connection_required');
   };
   const persistent = async () => {
     check();
-    const available = await offlineStorage.getSyncAvailability(attempt.scope, Date.now());
+    if ('cycleId' in attempt)
+      offlineStorage.checkRosterSyncCycle(
+        attempt as import('@/data/sync/types').SyncCycleAuthorization,
+        attempt.scope
+      );
+    const available = await offlineStorage.getSyncAvailability(
+      attempt.scope,
+      Date.now(),
+      disconnect
+    );
     if (available.transferGeneration !== attempt.transferGeneration)
       throw new Error('connection_required');
     check();
@@ -377,11 +434,20 @@ export async function withSyncSession<T>(
     void persistent().catch(() => controller.abort());
   });
   transfers.add(controller);
+  if (disconnect) finalTransfers.set(controller, disconnect);
   let expiry: ReturnType<typeof setTimeout> | undefined;
   try {
     await persistent();
     try {
-      await bounded(sdk!.updateToken(30));
+      if (disconnect) {
+        if (
+          !sdk?.authenticated ||
+          !sdk.token ||
+          !sdk.tokenParsed?.exp ||
+          (sdk.tokenParsed.exp + (sdk.timeSkew ?? 0)) * 1000 <= Date.now()
+        )
+          throw new Error('connection_required');
+      } else await bounded(sdk!.updateToken(30));
     } catch {
       fail(id, 'login');
       throw new Error('connection_required');

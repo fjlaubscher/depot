@@ -212,3 +212,49 @@ it('drains an admitted save before disconnecting a bound account', async () => {
   await Promise.all([saving, disconnecting]);
   expect(session.getPersonalSession().scope).toEqual({ accountId: null, generation: 2 });
 });
+it('runsFinalPushAfterEditorsDrainAndInvalidatesPermitBeforePurge', async () => {
+  storage.getPersonalState.mockResolvedValue({ accountId: 'a', generation: 1, transitionId: null });
+  await session.initializePersonalSession();
+  const scope = session.getPersonalSession().scope!;
+  const editor = deferred();
+  session.registerPersonalEditor(() => editor.promise);
+  let permit: import('./sync/types').DisconnectPermit | undefined;
+  let checks: boolean[] = [];
+  const push = vi.fn(async (value) => {
+    permit = value;
+    checks = [
+      session.isDisconnectPermitValid(value, scope, value.transitionId),
+      session.isDisconnectPermitValid({ ...value }, scope, value.transitionId),
+      session.isDisconnectPermitValid(value, { ...scope, accountId: 'other' }),
+      storage.finishPersonalTransition.mock.calls.length > 0
+    ];
+  });
+  const task = session.changePersonalAccount(null, undefined, undefined, push);
+  await vi.waitFor(() => expect(session.getPersonalSession().status).toBe('pausing'));
+  expect(push).not.toHaveBeenCalled();
+  editor.resolve();
+  await task;
+  expect(push).toHaveBeenCalledOnce();
+  expect(checks).toEqual([true, false, false, false]);
+  expect(session.isDisconnectPermitValid(permit!, scope)).toBe(false);
+});
+it('expiresFinalPushAfter5000msEvenWhenNetworkIgnoresAbort', async () => {
+  vi.useFakeTimers();
+  storage.getPersonalState.mockResolvedValue({ accountId: 'a', generation: 1, transitionId: null });
+  await session.initializePersonalSession();
+  let permit: import('./sync/types').DisconnectPermit | undefined;
+  const task = session.changePersonalAccount(null, undefined, undefined, async (value) => {
+    permit = value;
+    await new Promise(() => {});
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(permit).toBeDefined();
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(session.isDisconnectPermitValid(permit!, permit!.scope)).toBe(true);
+  expect(storage.finishPersonalTransition).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await task;
+  expect(permit!.signal.aborted).toBe(true);
+  expect(session.isDisconnectPermitValid(permit!, permit!.scope)).toBe(false);
+  expect(storage.finishPersonalTransition).toHaveBeenCalledOnce();
+});

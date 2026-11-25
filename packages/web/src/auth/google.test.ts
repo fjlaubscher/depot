@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
+  pushQueuedRosters: vi.fn(),
+  hasPendingCollectionTransfers: vi.fn(),
   getSettings: vi.fn(),
   getSyncAvailability: vi.fn(),
   setSyncEnabled: vi.fn(),
@@ -11,8 +13,11 @@ const mocks = vi.hoisted(() => ({
   disableAutoSelect: vi.fn(),
   renderButton: vi.fn()
 }));
+vi.mock('@/data/sync/roster-write', () => ({ pushQueuedRosters: mocks.pushQueuedRosters }));
 vi.mock('@/data/offline-storage', () => ({ offlineStorage: mocks }));
 const local = vi.hoisted(() => ({
+  status: 'ready',
+  permitValid: true,
   scope: { accountId: null as string | null, generation: 0 },
   listener: undefined as (() => void) | undefined,
   syncListener: undefined as (() => void) | undefined
@@ -22,8 +27,9 @@ vi.mock('@/data/personal-session', () => ({
     local.syncListener = fn;
     return () => {};
   },
+  isDisconnectPermitValid: () => local.permitValid,
   initializePersonalSession: async () => {},
-  getPersonalSession: () => ({ scope: local.scope }),
+  getPersonalSession: () => ({ scope: local.scope, status: local.status }),
   isCurrentPersonalScope: (scope: { generation: number }) =>
     scope.generation === local.scope.generation,
   subscribePersonalSession: (fn: () => void) => {
@@ -57,6 +63,8 @@ async function start(automatic = false) {
 beforeEach(async () => {
   vi.resetModules();
   vi.resetAllMocks();
+  local.status = 'ready';
+  local.permitValid = true;
   local.scope = { accountId: null, generation: 0 };
   vi.useFakeTimers();
   vi.stubEnv('VITE_SYNC_AUTH_PROVIDER', 'google');
@@ -344,7 +352,12 @@ it('disconnects to anonymous and retains disabled state after detach commit fail
     Object.assign(new Error('storage'), { code: 'storage' })
   );
   await auth.disconnect();
-  expect(mocks.changePersonalAccount).toHaveBeenCalledWith(null);
+  expect(mocks.changePersonalAccount).toHaveBeenCalledWith(
+    null,
+    undefined,
+    undefined,
+    expect.any(Function)
+  );
   expect(mocks.setSyncEnabled).toHaveBeenCalledWith(false);
   expect(auth.getAuthState()).toMatchObject({ enabled: false, identity: null, error: 'storage' });
 });
@@ -585,4 +598,57 @@ it('restricts_collection_capabilities', async () => {
   await expect(
     auth.withSyncSession(kindless, (session) => session.putRoster('r', body), signal)
   ).rejects.toThrow();
+});
+
+it('disconnectPushesBeforeClearingCredentialsAndAlwaysDisablesOnPurgeFailure', async () => {
+  await start();
+  await receive();
+
+  local.scope = { accountId: identity.accountId, generation: 1 };
+  mocks.hasPendingCollectionTransfers.mockResolvedValue(false);
+  let during: unknown;
+  mocks.pushQueuedRosters.mockImplementation(async () => {
+    during = auth.getAuthState();
+    return { confirmed: 1, remaining: 0, blocked: 0, stop: 'complete' };
+  });
+  mocks.changePersonalAccount.mockImplementation(async (_account, _provider, _signal, callback) => {
+    expect(callback).toBeTypeOf('function');
+    await callback({ scope: local.scope, transitionId: 't', signal: new AbortController().signal });
+    throw Object.assign(Error('purge'), { code: 'storage' });
+  });
+  await auth.disconnect();
+  expect(mocks.pushQueuedRosters).toHaveBeenCalledOnce();
+  expect(during).toMatchObject({ enabled: true, identity });
+  expect(auth.getAuthState()).toMatchObject({ enabled: false, identity: null, error: 'storage' });
+});
+
+it('preservesOnlyAValidFinalTransferAcrossRepeatedPauseNotifications', async () => {
+  await start();
+  await receive();
+
+  local.scope = { accountId: identity.accountId, generation: 0 };
+  mocks.getSyncAvailability.mockResolvedValue({ transferGeneration: 0 });
+  const gate = Promise.withResolvers<void>();
+  let active: AbortSignal | undefined;
+  const pending = auth.withSyncSession(
+    { kind: 'read', scope: local.scope, transferGeneration: 0 },
+    async (session) => {
+      active = session.signal;
+      await gate.promise;
+      session.signal.throwIfAborted();
+    },
+    new AbortController().signal,
+    { scope: local.scope, transitionId: 't', signal: new AbortController().signal }
+  );
+  const rejected = expect(pending).rejects.toBeDefined();
+  await vi.waitFor(() => expect(active).toBeDefined());
+  local.status = 'pausing';
+  local.listener!();
+  const preserved = !active!.aborted;
+  local.permitValid = false;
+  local.listener!();
+  expect(active!.aborted).toBe(true);
+  gate.resolve();
+  await rejected;
+  expect(preserved).toBe(true);
 });

@@ -83,3 +83,20 @@ it('distinguishes_request_document_and_storage_errors', async () => {
   expect(response.status).toBe(503);
   expect(await response.text()).not.toContain('secret');
 });
+it('keepsDeletionVisibleInDiscoveryAndDistinguishesItFromAbsence', async () => {
+  const s = store();
+  const marker = {
+    schemaVersion: 1,
+    kind: 'roster',
+    edition: 'wh40k11ed',
+    revision: document.revision,
+    id: 'r',
+    deleted: true,
+    updatedAt: null
+  };
+  s.get.mockResolvedValue({ body: JSON.stringify(marker), etag: '"marker"' });
+  expect(await (await call(s, 'r')).json()).toEqual(marker);
+  expect(await (await call(s)).json()).toEqual({ ids: ['r'], nextCursor: null });
+  s.get.mockResolvedValue({ body: JSON.stringify({ ...marker, id: 'other' }), etag: '"marker"' });
+  expect((await call(s, 'r')).status).toBe(422);
+});

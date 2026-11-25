@@ -3,6 +3,24 @@ import { offlineStorage } from './offline-storage';
 import { mergeSettingsWithDefaults } from '@/constants/settings';
 import type { depot } from '@depot/core';
 
+it('rejects a remote deletion before opening a local application transaction', async () => {
+  await expect(
+    offlineStorage.applyRemoteRoster(
+      {
+        schemaVersion: 1,
+        kind: 'roster',
+        edition: 'wh40k11ed',
+        revision: '12345678-1234-4123-8123-123456789abc',
+        id: 'r',
+        deleted: true,
+        updatedAt: null
+      } as any,
+      { kind: 'read', scope: { accountId: 'a', generation: 1 }, transferGeneration: 0 },
+      new AbortController().signal
+    )
+  ).rejects.toThrow();
+});
+
 // Mock IndexedDB
 const mockIndexedDB = {
   open: vi.fn(),
@@ -1094,6 +1112,32 @@ describe('manual backup commit boundary', () => {
     await vi.waitFor(() => expect(writes.length).toBe(4));
     tx.onabort();
     await rejected;
+  });
+  it('admitsMultipleRostersOnceAndRejectsClosedOrForgedCycle', async () => {
+    const signal = new AbortController().signal;
+    let resolved = false;
+    const pending = storage.beginRosterSyncCycle(scope, Date.now(), signal).then((cycle) => {
+      resolved = true;
+      return cycle;
+    });
+    await vi.waitFor(() => expect(writes.length).toBe(1));
+    expect(resolved).toBe(false);
+    tx.oncomplete();
+    const cycle = await pending;
+    for (let i = 0; i < 2; i++) {
+      const attempt = storage.prepareRosterTransfer('r', body, scope, Date.now(), cycle);
+      await vi.waitFor(() => expect(writes.length).toBe(i + 2));
+      tx.oncomplete();
+      expect((await attempt).body).toBe(body);
+    }
+    expect(writes.filter((w) => w.store === 'syncCycles')).toHaveLength(1);
+    await expect(
+      storage.prepareRosterTransfer('r', body, scope, Date.now(), { ...cycle })
+    ).rejects.toThrow();
+    storage.finishRosterSyncCycle(cycle);
+    await expect(
+      storage.prepareRosterTransfer('r', body, scope, Date.now(), cycle)
+    ).rejects.toThrow();
   });
   it('does_not_start_settlement_with_an_aborted_signal', async () => {
     const controller = new AbortController();

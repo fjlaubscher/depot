@@ -231,3 +231,39 @@ test('rolls_back_and_preserves_local_work_and_session_boundaries', async ({ page
   ] as const)
     expect(result[key]).toBe(true);
 });
+test('reads a remote deletion without removing a local roster or its dates', async ({ page }) => {
+  const authorization = await initialize(page);
+  const result = await page.evaluate(
+    async ({ path, document, authorization }) => {
+      const { offlineStorage: s } = await import(path);
+      await s.applyRemoteRoster(document, authorization, new AbortController().signal);
+      const before = await s.getRosterStrict('remote');
+      const readPath = '/src/data/sync/roster-read.ts';
+      const { readRemoteRoster } = await import(readPath);
+      const marker = {
+        schemaVersion: 1,
+        kind: 'roster',
+        edition: 'wh40k11ed',
+        revision: document.revision,
+        id: 'remote',
+        deleted: true,
+        updatedAt: null
+      };
+      const found = await readRemoteRoster(
+        { signal: new AbortController().signal, getRoster: async () => Response.json(marker) },
+        'remote'
+      );
+      let rejected = false;
+      try {
+        await s.applyRemoteRoster(found.document, authorization, new AbortController().signal);
+      } catch {
+        rejected = true;
+      }
+      return { found, rejected, before, after: await s.getRosterStrict('remote') };
+    },
+    { path, document, authorization }
+  );
+  expect(result.found.status).toBe('found');
+  expect(result.rejected).toBe(true);
+  expect(result.after).toEqual(result.before);
+});

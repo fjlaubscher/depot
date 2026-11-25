@@ -1,15 +1,17 @@
-import { notifySyncState } from './personal-session';
+import { notifySyncState, isDisconnectPermitValid } from './personal-session';
 import {
   parseCollectionBackupDocument,
   parseCollectionBackupRequest,
   toSyncStoredCollection,
   parseRosterBackupDocument,
   toSyncStoredRoster,
-  parseRosterBackupRequest
+  parseRosterWriteRequest
 } from '@depot/core/utils/sync';
 import {
   SyncTransferError,
   type SyncReadAuthorization,
+  type SyncCycleAuthorization,
+  type DisconnectPermit,
   type SyncTransferRecord,
   type RosterSyncRecord,
   type RosterSyncChange,
@@ -62,6 +64,7 @@ const KEYS = {
 
 export type PersonalScope = Readonly<{ accountId: string | null; generation: number }>;
 export type PersonalState = PersonalScope & { transitionId: string | null };
+const rosterCycles = new WeakMap<SyncCycleAuthorization, { disconnect?: DisconnectPermit }>();
 const initialPersonalState: PersonalState = { accountId: null, generation: 0, transitionId: null };
 export const samePersonalScope = (a: PersonalScope, b: PersonalScope) =>
   a.accountId === b.accountId && a.generation === b.generation;
@@ -402,7 +405,9 @@ class OfflineStorage {
     expected: PersonalScope,
     work: (tx: IDBTransaction, transferGeneration: number) => Promise<T>,
     signal?: AbortSignal,
-    additionalStores: string[] = []
+    additionalStores: string[] = [],
+    disconnect?: DisconnectPermit,
+    requireEnabled = true
   ): Promise<T> {
     signal?.throwIfAborted();
     try {
@@ -448,11 +453,14 @@ class OfflineStorage {
           if (
             !expected.accountId ||
             !state ||
-            state.transitionId ||
+            (state.transitionId &&
+              (!disconnect ||
+                !isDisconnectPermitValid(disconnect, expected, state.transitionId))) ||
+            (disconnect && !isDisconnectPermitValid(disconnect, expected, state.transitionId)) ||
             !samePersonalScope(state, expected)
           )
             throw new SyncTransferError('scope');
-          if (!settings?.syncEnabled) throw new SyncTransferError('disabled');
+          if (requireEnabled && !settings?.syncEnabled) throw new SyncTransferError('disabled');
           result = await work(tx, control?.transferGeneration ?? 0);
         })().catch((error) => {
           failure = error;
@@ -546,13 +554,21 @@ class OfflineStorage {
     });
   }
 
-  async getRosterSync(id: string, expected: PersonalScope): Promise<RosterSyncRecord | null> {
+  async getRosterSync(
+    id: string,
+    expected: PersonalScope,
+    disconnect?: DisconnectPermit
+  ): Promise<RosterSyncRecord | null> {
     return this.syncTransaction(
       expected,
       async (tx) =>
         (await req(
           tx.objectStore(STORES.ROSTER_SYNC).get([expected.accountId!, expected.generation, id])
-        )) ?? null
+        )) ?? null,
+      disconnect?.signal,
+      [],
+      disconnect,
+      false
     );
   }
 
@@ -573,25 +589,139 @@ class OfflineStorage {
     };
   }
 
-  async getSyncAvailability(expected: PersonalScope, nowMs: number): Promise<SyncAvailability> {
-    return this.syncTransaction(expected, async (tx, generation) =>
-      this.availability(
-        await req(tx.objectStore(STORES.SYNC_CYCLES).get(expected.accountId!)),
-        generation,
-        nowMs
-      )
+  async getSyncAvailability(
+    expected: PersonalScope,
+    nowMs: number,
+    disconnect?: DisconnectPermit
+  ): Promise<SyncAvailability> {
+    return this.syncTransaction(
+      expected,
+      async (tx, generation) =>
+        this.availability(
+          await req(tx.objectStore(STORES.SYNC_CYCLES).get(expected.accountId!)),
+          generation,
+          nowMs
+        ),
+      disconnect?.signal,
+      [],
+      disconnect
     );
+  }
+
+  checkRosterSyncCycle(
+    cycle: SyncCycleAuthorization,
+    expected: PersonalScope,
+    generation?: number
+  ): DisconnectPermit | undefined {
+    const admitted = rosterCycles.get(cycle);
+    if (
+      !admitted ||
+      cycle.signal.aborted ||
+      !samePersonalScope(cycle.scope, expected) ||
+      (generation !== undefined && cycle.transferGeneration !== generation)
+    )
+      throw new SyncTransferError('scope');
+    return admitted.disconnect;
+  }
+
+  async listQueuedRosterIds(
+    expected: PersonalScope,
+    signal: AbortSignal,
+    disconnect?: DisconnectPermit
+  ): Promise<string[]> {
+    return this.syncTransaction(
+      expected,
+      async (tx) => {
+        const store = tx.objectStore(STORES.ROSTER_SYNC);
+        return new Promise<string[]>((resolve, reject) => {
+          const ids: string[] = [];
+          const cursor = store.openCursor();
+          cursor.onerror = () => reject(cursor.error);
+          cursor.onsuccess = () => {
+            const row = cursor.result;
+            if (!row) {
+              resolve(ids.sort());
+              return;
+            }
+            const [account, generation, id] = row.key as [string, number, string];
+            const value = row.value as RosterSyncRecord;
+            if (
+              account === expected.accountId &&
+              generation === expected.generation &&
+              (value.pending || value.queued)
+            )
+              ids.push(id);
+            row.continue();
+          };
+        });
+      },
+      signal,
+      [],
+      disconnect,
+      false
+    );
+  }
+
+  async beginRosterSyncCycle(
+    expected: PersonalScope,
+    nowMs: number,
+    signal: AbortSignal,
+    disconnect?: DisconnectPermit
+  ): Promise<SyncCycleAuthorization> {
+    const cycle = await this.syncTransaction(
+      expected,
+      async (tx, generation) => {
+        const store = tx.objectStore(STORES.SYNC_CYCLES);
+        const available = this.availability(
+          await req(store.get(expected.accountId!)),
+          generation,
+          nowMs
+        );
+        if (!available.remaining || nowMs < available.nextAllowedAt)
+          throw new SyncTransferError('limit');
+        store.put(
+          {
+            day: new Date(nowMs).toISOString().slice(0, 10),
+            count: 6 - available.remaining,
+            last: nowMs
+          },
+          expected.accountId!
+        );
+        return Object.freeze({
+          kind: 'read' as const,
+          scope: Object.freeze({ ...expected }),
+          transferGeneration: generation,
+          cycleId: crypto.randomUUID(),
+          signal
+        });
+      },
+      signal,
+      [],
+      disconnect
+    );
+    signal.throwIfAborted();
+    rosterCycles.set(cycle, { disconnect });
+    return cycle;
+  }
+
+  finishRosterSyncCycle(cycle: SyncCycleAuthorization): void {
+    rosterCycles.delete(cycle);
   }
 
   async prepareRosterTransfer(
     id: string,
     body: string,
     expected: PersonalScope,
-    nowMs: number
+    nowMs: number,
+    authorization?: SyncCycleAuthorization
   ): Promise<SyncTransferAttempt> {
+    const disconnect = authorization
+      ? this.checkRosterSyncCycle(authorization, expected)
+      : undefined;
     return this.syncTransaction(
       expected,
       async (tx, generation) => {
+        if (authorization) this.checkRosterSyncCycle(authorization, expected, generation);
         const backups = tx.objectStore(STORES.ROSTER_SYNC);
         const cycles = tx.objectStore(STORES.SYNC_CYCLES);
         const key = [expected.accountId!, expected.generation, id];
@@ -611,29 +741,36 @@ class OfflineStorage {
         const bytes = current.pending?.body ?? body;
         if (new TextEncoder().encode(bytes).byteLength > 262144)
           throw new SyncTransferError('storage');
-        const request = parseRosterBackupRequest(JSON.parse(bytes));
+        const request = parseRosterWriteRequest(JSON.parse(bytes));
         if (!current.pending) {
-          if (current.queued?.kind === 'delete') throw new SyncTransferError('stale_base');
-          const roster =
-            current.queued?.roster ?? (await req(tx.objectStore(STORES.ROSTERS).get(id)));
-          if (!roster) throw new SyncTransferError('storage');
-          if (JSON.stringify(request.roster) !== JSON.stringify(toSyncStoredRoster(roster)))
-            throw new SyncTransferError('stale_base');
+          if (current.queued?.kind === 'delete') {
+            if ('roster' in request || request.updatedAt !== current.queued.updatedAt)
+              throw new SyncTransferError('stale_base');
+          } else {
+            if (!('roster' in request)) throw new SyncTransferError('stale_base');
+            const roster =
+              current.queued?.roster ?? (await req(tx.objectStore(STORES.ROSTERS).get(id)));
+            if (!roster) throw new SyncTransferError('storage');
+            if (JSON.stringify(request.roster) !== JSON.stringify(toSyncStoredRoster(roster)))
+              throw new SyncTransferError('stale_base');
+          }
         }
         if (
-          request.roster.id !== id ||
+          ('roster' in request ? request.roster.id : request.id) !== id ||
           request.expectedRevision !== current.revision ||
           (current.pending && request.operationId !== current.pending.operationId)
         )
           throw new SyncTransferError('stale_base');
-        const available = this.availability(cycle, generation, nowMs);
-        if (!available.remaining || nowMs < available.nextAllowedAt)
-          throw new SyncTransferError('limit');
-        const today = new Date(nowMs).toISOString().slice(0, 10);
-        cycles.put(
-          { day: today, count: 6 - available.remaining, last: nowMs },
-          expected.accountId!
-        );
+        if (!authorization) {
+          const available = this.availability(cycle, generation, nowMs);
+          if (!available.remaining || nowMs < available.nextAllowedAt)
+            throw new SyncTransferError('limit');
+          const today = new Date(nowMs).toISOString().slice(0, 10);
+          cycles.put(
+            { day: today, count: 6 - available.remaining, last: nowMs },
+            expected.accountId!
+          );
+        }
         backups.put(
           {
             ...current,
@@ -650,8 +787,9 @@ class OfflineStorage {
           body: bytes
         };
       },
-      undefined,
-      [STORES.ROSTERS]
+      authorization?.signal,
+      [STORES.ROSTERS],
+      disconnect
     ).then((attempt) => {
       notifySyncState();
       return attempt;
@@ -661,7 +799,8 @@ class OfflineStorage {
   async settleRosterTransfer(
     attempt: SyncTransferAttempt,
     result: RosterTransferSettlement,
-    signal: AbortSignal
+    signal: AbortSignal,
+    disconnect?: DisconnectPermit
   ): Promise<void> {
     signal.throwIfAborted();
     return this.syncTransaction(
@@ -678,10 +817,19 @@ class OfflineStorage {
           throw new SyncTransferError('scope');
         if (result.kind === 'confirmed' && result.revision !== attempt.operationId)
           throw new SyncTransferError('stale_base');
-        if (result.kind === 'operation_reused') {
-          store.put({ ...current, rejection: 'operation_reused' }, key);
+        if (result.kind === 'operation_reused' || result.kind === 'conflict') {
+          store.put(
+            {
+              ...current,
+              ...(result.kind === 'conflict'
+                ? { blocked: true }
+                : { rejection: 'operation_reused' })
+            },
+            key
+          );
           return;
         }
+        const request = parseRosterWriteRequest(JSON.parse(attempt.body));
         store.put(
           {
             ...current,
@@ -691,19 +839,54 @@ class OfflineStorage {
               current.queued ??
               (result.kind === 'confirmed'
                 ? null
-                : {
-                    kind: 'upsert',
-                    roster: parseRosterBackupRequest(JSON.parse(attempt.body)).roster
-                  }),
-            blocked: result.kind === 'conflict'
+                : 'roster' in request
+                  ? { kind: 'upsert', roster: request.roster }
+                  : { kind: 'delete', updatedAt: request.updatedAt }),
+            blocked: false
           },
           key
         );
       },
-      signal
+      signal,
+      [],
+      disconnect
     ).then(() => {
       notifySyncState();
     });
+  }
+
+  async hasPendingCollectionTransfers(
+    expected: PersonalScope,
+    signal: AbortSignal,
+    disconnect?: DisconnectPermit
+  ): Promise<boolean> {
+    return this.syncTransaction(
+      expected,
+      async (tx) =>
+        new Promise<boolean>((resolve, reject) => {
+          const cursor = tx.objectStore(STORES.COLLECTION_TRANSFERS).openCursor();
+          cursor.onerror = () => reject(cursor.error);
+          cursor.onsuccess = () => {
+            const row = cursor.result;
+            if (!row) {
+              resolve(false);
+              return;
+            }
+            const [account, generation] = row.key as [string, number, string];
+            if (
+              account === expected.accountId &&
+              generation === expected.generation &&
+              row.value.pending
+            )
+              resolve(true);
+            else row.continue();
+          };
+        }),
+      signal,
+      [STORES.COLLECTION_TRANSFERS],
+      disconnect,
+      false
+    );
   }
 
   async getCollectionTransfer(

@@ -40,6 +40,44 @@ const store = () => ({
   put: vi.fn<S3Store['put']>().mockResolvedValue('written')
 });
 const call = (req: Request, s: S3Store) => handleRosterBackup(req, { accountId: 'account' }, id, s);
+const deletion = { ...body, roster: undefined, id, deleted: true, updatedAt: null };
+it('writesMinimalDeletionConditionally', async () => {
+  const s = store();
+  s.get.mockResolvedValue({ body: JSON.stringify(doc(old)), etag: '"old"' });
+  expect((await call(request(deletion), s)).status).toBe(412);
+  expect((await call(request({ ...deletion, expectedRevision: old }), s)).status).toBe(200);
+  expect(s.put.mock.calls[0][2]).toBe('"old"');
+  expect(JSON.parse(s.put.mock.calls[0][1])).toEqual({
+    schemaVersion: 1,
+    kind: 'roster',
+    edition: 'wh40k11ed',
+    revision: operationId,
+    id,
+    deleted: true,
+    updatedAt: null
+  });
+});
+it('replaysIdenticalDeletionAndRejectsReusedOperation', async () => {
+  const s = store();
+  s.get.mockResolvedValue({
+    body: JSON.stringify({
+      schemaVersion: 1,
+      kind: 'roster',
+      edition: 'wh40k11ed',
+      revision: operationId,
+      id,
+      deleted: true,
+      updatedAt: null
+    }),
+    etag: '"old"'
+  });
+  expect((await call(request(deletion), s)).status).toBe(200);
+  expect(
+    (await call(request({ ...deletion, updatedAt: '2026-11-25T00:00:00.001Z' }), s)).status
+  ).toBe(409);
+  expect(s.put).not.toHaveBeenCalled();
+  expect((await call(request({ ...deletion, id: 'other' }), s)).status).toBe(400);
+});
 it('creates_only_absent_and_replaces_only_expected_revision', async () => {
   const s = store();
   expect((await call(request(), s)).status).toBe(200);

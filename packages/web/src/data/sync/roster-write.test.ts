@@ -1,5 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
+  listQueuedRosterIds: vi.fn(),
+  beginRosterSyncCycle: vi.fn(),
+  finishRosterSyncCycle: vi.fn(),
+  get: vi.fn(),
   getPersonalState: vi.fn(),
   getRosterSync: vi.fn(),
   getRosterStrict: vi.fn(),
@@ -17,7 +21,8 @@ vi.mock('../personal-session', () => ({
   getPersonalSession: () => ({ status: 'ready' }),
   isCurrentPersonalScope: () => true
 }));
-import { transferRoster } from './roster-write';
+import { SyncTransferError } from './types';
+import { transferRoster, pushQueuedRosters } from './roster-write';
 const scope = { accountId: 'a', generation: 1 };
 const operationId = '12345678-1234-4123-8123-123456789abc';
 const roster = {
@@ -45,6 +50,15 @@ beforeEach(() => {
     locks: { request: async (_: string, __: unknown, work: () => Promise<unknown>) => work() },
     onLine: true
   });
+  mocks.listQueuedRosterIds.mockResolvedValue(['r']);
+  mocks.beginRosterSyncCycle.mockImplementation(async (scope, _now, signal) => ({
+    kind: 'read',
+    scope,
+    signal,
+    cycleId: 'cycle',
+    transferGeneration: 0
+  }));
+  mocks.get.mockImplementation(async () => Response.json({ error: 'not_found' }, { status: 404 }));
   mocks.getRosterSync.mockResolvedValue(null);
   mocks.getRosterStrict.mockResolvedValue(roster);
   mocks.getSyncAvailability.mockResolvedValue({
@@ -60,7 +74,7 @@ beforeEach(() => {
     operationId: JSON.parse(body).operationId
   }));
   mocks.withSyncSession.mockImplementation(async (_attempt, work, signal) =>
-    work({ signal, putRoster: mocks.put })
+    work({ signal, putRoster: mocks.put, getRoster: mocks.get })
   );
   mocks.put.mockImplementation(async (_id, bytes) => {
     const op = JSON.parse(bytes).operationId;
@@ -158,7 +172,7 @@ it('preserves_pending_after_network_failure_and_blocks_conflicts', async () => {
 });
 it('cancellation_during_a_personal_transition_drains_without_blocking_disconnect', async () => {
   mocks.getSyncAvailability.mockImplementation(async () => {
-    if (mocks.put.mock.calls.length) throw Object.assign(Error('scope'), { code: 'scope' });
+    if (mocks.put.mock.calls.length) throw new SyncTransferError('scope');
     return { transferGeneration: 0, remaining: 5, nextAllowedAt: 0 };
   });
   mocks.getPersonalState.mockResolvedValue({ ...scope, transitionId: 'disconnect' });
@@ -178,7 +192,7 @@ it('transfers_the_durable_queue_without_reading_another_snapshot', async () => {
   expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('confirmed');
   expect(JSON.parse(mocks.put.mock.calls[0][1]).roster.name).toBe('Durable');
 });
-it('leaves_deletions_local_without_consuming_a_cycle', async () => {
+it('sendsDeletionWithoutReadingLocalContent', async () => {
   mocks.getRosterSync.mockResolvedValue({
     revision: null,
     pending: null,
@@ -186,11 +200,13 @@ it('leaves_deletions_local_without_consuming_a_cycle', async () => {
     rejection: null,
     queued: { kind: 'delete', updatedAt: null }
   });
-  await expect(transferRoster('r', scope, async () => {}, signal())).rejects.toMatchObject({
-    code: 'storage'
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('confirmed');
+  expect(JSON.parse(mocks.put.mock.calls[0][1])).toMatchObject({
+    id: 'r',
+    deleted: true,
+    updatedAt: null
   });
-  expect(mocks.prepareRosterTransfer).not.toHaveBeenCalled();
-  expect(mocks.put).not.toHaveBeenCalled();
+  expect(mocks.getRosterStrict).not.toHaveBeenCalled();
 });
 it('never_retries_a_reused_operation', async () => {
   mocks.getRosterSync.mockResolvedValue({
@@ -203,4 +219,187 @@ it('never_retries_a_reused_operation', async () => {
   expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('rejected');
   expect(mocks.prepareRosterTransfer).not.toHaveBeenCalled();
   expect(mocks.put).not.toHaveBeenCalled();
+});
+
+it('pushesTwoRostersInOneCycleAndStopsAtSnapshotBoundary', async () => {
+  let remaining = ['a', 'b'];
+  mocks.listQueuedRosterIds.mockImplementation(async () => [...remaining]);
+  mocks.getRosterSync.mockImplementation(async (id) => ({
+    revision: null,
+    pending: null,
+    blocked: false,
+    rejection: null,
+    queued: { kind: 'upsert', roster: { ...roster, id } }
+  }));
+  mocks.put.mockImplementation(async (id, body) => {
+    remaining = remaining.filter((r) => r !== id);
+    if (id === 'a') remaining.push('new');
+    const operationId = JSON.parse(body).operationId;
+    return Response.json({ id, operationId, revision: operationId });
+  });
+  expect(await pushQueuedRosters(scope, signal())).toEqual({
+    confirmed: 2,
+    remaining: 1,
+    blocked: 0,
+    stop: 'partial'
+  });
+  expect(mocks.put.mock.calls.map((c) => c[0])).toEqual(['a', 'b']);
+  expect(mocks.beginRosterSyncCycle).toHaveBeenCalledTimes(1);
+  expect(mocks.finishRosterSyncCycle).toHaveBeenCalledTimes(1);
+});
+it('clarifiesLostResponseBeforeReplay', async () => {
+  mocks.getRosterSync.mockResolvedValue({
+    revision: null,
+    pending: { operationId, body },
+    blocked: false
+  });
+  mocks.get.mockResolvedValue(
+    Response.json({
+      schemaVersion: 1,
+      kind: 'roster',
+      edition: 'wh40k11ed',
+      revision: operationId,
+      roster
+    })
+  );
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('confirmed');
+  expect(mocks.put).not.toHaveBeenCalled();
+  expect(mocks.settleRosterTransfer).toHaveBeenCalledWith(
+    expect.objectContaining({ body }),
+    { kind: 'confirmed', revision: operationId },
+    expect.any(AbortSignal),
+    undefined
+  );
+});
+it('blocksUnknownSuccessorRevision', async () => {
+  mocks.getRosterSync.mockResolvedValue({
+    revision: null,
+    pending: { operationId, body },
+    blocked: false
+  });
+  mocks.get.mockResolvedValue(
+    Response.json({
+      schemaVersion: 1,
+      kind: 'roster',
+      edition: 'wh40k11ed',
+      revision: '12345678-1234-4123-8123-123456789abd',
+      roster
+    })
+  );
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe('conflict');
+  expect(mocks.put).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['different-content', 'rejected', false],
+  ['starting-revision', 'confirmed', true],
+  ['missing-known-base', 'conflict', false],
+  ['marker-successor', 'conflict', false],
+  ['invalid-read', 'uncertain', false]
+] as const)('clarifies %s without adopting an unknown revision', async (state, status, replay) => {
+  const base = '12345678-1234-4123-8123-123456789abd';
+  const pendingBody =
+    state === 'missing-known-base' || state === 'starting-revision'
+      ? JSON.stringify({ ...JSON.parse(body), expectedRevision: base })
+      : body;
+  mocks.getRosterSync.mockResolvedValue({
+    revision: state === 'missing-known-base' || state === 'starting-revision' ? base : null,
+    pending: { operationId, body: pendingBody },
+    blocked: false
+  });
+  if (state === 'different-content')
+    mocks.get.mockResolvedValue(
+      Response.json({
+        schemaVersion: 1,
+        kind: 'roster',
+        edition: 'wh40k11ed',
+        revision: operationId,
+        roster: { ...roster, name: 'Other' }
+      })
+    );
+  if (state === 'starting-revision')
+    mocks.get.mockResolvedValue(
+      Response.json({
+        schemaVersion: 1,
+        kind: 'roster',
+        edition: 'wh40k11ed',
+        revision: base,
+        roster
+      })
+    );
+  if (state === 'marker-successor')
+    mocks.get.mockResolvedValue(
+      Response.json({
+        schemaVersion: 1,
+        kind: 'roster',
+        edition: 'wh40k11ed',
+        revision: base,
+        id: 'r',
+        deleted: true,
+        updatedAt: null
+      })
+    );
+  if (state === 'invalid-read') mocks.get.mockResolvedValue(new Response('{'));
+  expect((await transferRoster('r', scope, async () => {}, signal())).status).toBe(status);
+  expect(mocks.put).toHaveBeenCalledTimes(replay ? 1 : 0);
+  if (replay) expect(mocks.put).toHaveBeenCalledWith('r', pendingBody);
+});
+it('releasesTheLockAtTheDeadlineAndRejectsLateAcknowledgment', async () => {
+  vi.useFakeTimers();
+  let respond!: (response: Response) => void;
+  mocks.put.mockReturnValue(
+    new Promise<Response>((resolve) => {
+      respond = resolve;
+    })
+  );
+  const pending = transferRoster('r', scope, async () => {}, signal());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.put).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(25000);
+  expect((await pending).status).toBe('uncertain');
+  const operationId = JSON.parse(mocks.put.mock.calls[0][1]).operationId;
+  respond(Response.json({ id: 'r', operationId, revision: operationId }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.settleRosterTransfer).not.toHaveBeenCalled();
+  expect(mocks.finishRosterSyncCycle).toHaveBeenCalledOnce();
+  vi.useRealTimers();
+});
+it('continuesAfterALocallyInvalidRoster', async () => {
+  mocks.listQueuedRosterIds.mockResolvedValue(['a', 'b']);
+  mocks.getRosterSync.mockImplementation(async (id) => ({
+    revision: null,
+    pending: null,
+    blocked: false,
+    queued: { kind: 'upsert', roster: { ...roster, id, name: id === 'a' ? '<invalid>' : 'Valid' } }
+  }));
+  mocks.put.mockImplementation(async (id, body) => {
+    const operationId = JSON.parse(body).operationId;
+    return Response.json({ id, operationId, revision: operationId });
+  });
+  const result = await pushQueuedRosters(scope, signal());
+  expect(result.confirmed).toBe(1);
+  expect(result.stop).toBe('partial');
+  expect(mocks.put.mock.calls.map((call) => call[0])).toEqual(['b']);
+});
+it('returnsCancellationSummaryWithoutReadingThroughAnAbortedSignal', async () => {
+  const controller = new AbortController();
+  mocks.getRosterSync.mockResolvedValue({
+    revision: null,
+    pending: null,
+    blocked: false,
+    queued: { kind: 'upsert', roster }
+  });
+  mocks.listQueuedRosterIds.mockImplementation(async (_scope, signal) => {
+    signal.throwIfAborted();
+    return ['r'];
+  });
+  mocks.put.mockImplementation(async () => {
+    controller.abort();
+    await new Promise(() => {});
+  });
+  expect(await pushQueuedRosters(scope, controller.signal)).toMatchObject({
+    confirmed: 0,
+    remaining: 1,
+    stop: 'cancelled'
+  });
 });

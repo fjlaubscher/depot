@@ -53,6 +53,7 @@
     "quota": "{{usage}} Mo utilisés sur {{quota}} Mo disponibles"
   },
   "sync": {
+    "disconnectUnconfirmed": "Déconnexion terminée. Certaines modifications n’ont pas pu être confirmées sur le serveur.",
     "title": "Connexion au compte",
     "local": "Vos données restent sur cet appareil. L’usage local reste disponible.",
     "unconfigured": "La connexion au compte n’est pas configurée.",

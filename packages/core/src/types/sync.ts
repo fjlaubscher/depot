@@ -17,6 +17,24 @@ export type RosterBackupDocument = {
   roster: SyncStoredRoster;
 };
 export type RosterBackupAck = { id: string; operationId: string; revision: string };
+export type RosterDeletionRequest = {
+  schemaVersion: 1;
+  kind: 'roster';
+  edition: 'wh40k11ed';
+  operationId: string;
+  expectedRevision: string | null;
+  id: string;
+  deleted: true;
+  updatedAt: string | null;
+};
+export type RosterDeletionDocument = Omit<
+  RosterDeletionRequest,
+  'operationId' | 'expectedRevision'
+> & {
+  revision: string;
+};
+export type RosterWriteRequest = RosterBackupRequest | RosterDeletionRequest;
+export type RosterRemoteState = RosterBackupDocument | RosterDeletionDocument;
 export type RosterBackupErrorCode =
   | 'invalid_request'
   | 'unsupported_media_type'

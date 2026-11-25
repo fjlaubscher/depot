@@ -1,5 +1,5 @@
-import type { SyncIdentity, RosterBackupRequest } from '@depot/core';
-import { parseRosterBackupRequest, parseRosterBackupDocument } from '@depot/core/utils/sync';
+import type { SyncIdentity, RosterWriteRequest } from '@depot/core';
+import { parseRosterWriteRequest, parseRosterRemoteState } from '@depot/core/utils/sync';
 import type { S3Store } from './s3.js';
 
 export const reply = (body: object, status: number, headers = {}) =>
@@ -26,7 +26,7 @@ export async function handleRosterBackup(
     await request.body?.cancel();
     return error('too_large', 413);
   }
-  let input: RosterBackupRequest;
+  let input: RosterWriteRequest;
   const reader = request.body?.getReader();
   if (!reader) return error('invalid_request', 400);
   try {
@@ -43,8 +43,9 @@ export async function handleRosterBackup(
       }
       body += decoder.decode(chunk.value, { stream: true });
     }
-    input = parseRosterBackupRequest(JSON.parse(body + decoder.decode()));
-    if (input.roster.id !== id) return error('invalid_request', 400);
+    input = parseRosterWriteRequest(JSON.parse(body + decoder.decode()));
+    if (('roster' in input ? input.roster.id : input.id) !== id)
+      return error('invalid_request', 400);
   } catch {
     return error('invalid_request', 400);
   } finally {
@@ -53,14 +54,17 @@ export async function handleRosterBackup(
   try {
     const key = `accounts/${identity.accountId}/rosters/${id}.json`;
     const object = await store.get(key, request.signal);
-    const current = object ? parseRosterBackupDocument(JSON.parse(object.body)) : null;
-    if (current && current.roster.id !== id) return error('unavailable', 503);
-    const document = parseRosterBackupDocument({
+    const current = object ? parseRosterRemoteState(JSON.parse(object.body)) : null;
+    if (current && ('roster' in current ? current.roster.id : current.id) !== id)
+      return error('unavailable', 503);
+    const document = parseRosterRemoteState({
       schemaVersion: 1,
       kind: 'roster',
       edition: 'wh40k11ed',
       revision: input.operationId,
-      roster: input.roster
+      ...('roster' in input
+        ? { roster: input.roster }
+        : { id: input.id, deleted: true, updatedAt: input.updatedAt })
     });
     const ack = () =>
       reply({ id, operationId: input.operationId, revision: input.operationId }, 200);

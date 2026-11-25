@@ -27,6 +27,14 @@ const session = (response: Response) => ({
   putCollection: vi.fn(),
   putRoster: vi.fn()
 });
+it('readsDeletionAsFoundWithoutApplyingIt', async () => {
+  const { roster: _, ...envelope } = document;
+  const marker = { ...envelope, id: 'r', deleted: true, updatedAt: null };
+  expect(await readRemoteRoster(session(Response.json(marker)), 'r')).toEqual({
+    status: 'found',
+    document: marker
+  });
+});
 it('reads_valid_pages_documents_and_explicit_absence', async () => {
   expect(await readRemoteRoster(session(Response.json(document)), 'r')).toEqual({
     status: 'found',

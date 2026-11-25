@@ -41,6 +41,19 @@ describe('Settings language', () => {
     vi.restoreAllMocks();
   });
 
+  it('restores and consumes the disconnect warning after provider redirection', async () => {
+    sessionStorage.setItem('depot-sync-disconnect-unconfirmed', '1');
+    render(
+      <TestWrapper>
+        <Settings />
+      </TestWrapper>
+    );
+    expect(
+      await screen.findByText('Signed out. Some changes could not be confirmed on the server.')
+    ).toHaveAttribute('role', 'alert');
+    expect(sessionStorage.getItem('depot-sync-disconnect-unconfirmed')).toBeNull();
+  });
+
   it('labels the native selector and preserves preferences while switching languages immediately', async () => {
     render(
       <TestWrapper>

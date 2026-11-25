@@ -172,9 +172,16 @@ test('real Pages backup, replacement, interrupted response and identical replay 
       if (r.method() === 'PUT' && r.url().endsWith(`/api/sync/rosters/${id}`))
         sent.push(r.postData()!);
     });
+    const clarification = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' && response.url().endsWith(`/api/sync/rosters/${id}`)
+    );
     await page.getByTestId('backup-roster-button').click();
+    const remote = await (await clarification).json();
     await expect(page.getByRole('status').filter({ hasText: 'The version sent' })).toBeVisible();
-    expect(sent).toEqual([interruptedBody]);
+    expect(sent).toEqual(
+      remote.revision === JSON.parse(interruptedBody!).operationId ? [] : [interruptedBody]
+    );
     expect((await readPending(page)).pending).toBeNull();
     const final = JSON.parse((await store.get(key))!.body);
     expect(final.revision).toBe(JSON.parse(interruptedBody!).operationId);

@@ -1,5 +1,5 @@
 import type { SyncIdentity } from '@depot/core';
-import { parseRosterBackupDocument, parseRosterListPage } from '@depot/core/utils/sync';
+import { parseRosterRemoteState, parseRosterListPage } from '@depot/core/utils/sync';
 import { reply } from './roster-backup.js';
 import type { S3Store } from './s3.js';
 
@@ -56,8 +56,8 @@ export async function handleRosterRead(
       if (value.schemaVersion !== 1) return error('unsupported_schema', 409);
       if (value.edition !== 'wh40k11ed') return error('incompatible_edition', 409);
     }
-    const document = parseRosterBackupDocument(value);
-    if (document.roster.id !== id) throw Error();
+    const document = parseRosterRemoteState(value);
+    if (('roster' in document ? document.roster.id : document.id) !== id) throw Error();
     return reply(document, 200);
   } catch {
     return error('invalid_remote_document', 422);

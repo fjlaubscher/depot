@@ -1,3 +1,4 @@
+import type { DisconnectPermit } from './sync/types';
 import type { depot } from '@depot/core';
 import { offlineStorage, samePersonalScope, type PersonalScope } from './offline-storage';
 
@@ -169,7 +170,8 @@ export function initializePersonalSession(): Promise<void> {
 export async function changePersonalAccount(
   accountId: string | null,
   provider?: depot.Settings['syncProvider'],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  beforeDetach?: (permit: DisconnectPermit) => Promise<void>
 ): Promise<void> {
   const admitted = snapshot.scope;
   await initializePersonalSession();
@@ -215,6 +217,36 @@ export async function changePersonalAccount(
             { signal: controller.signal },
             async () => {
               controller.signal.throwIfAborted();
+              if (accountId === null && beforeDetach && expected.accountId) {
+                clearTimeout(timeout);
+                const final = new AbortController();
+                const permit = Object.freeze({
+                  scope: Object.freeze({
+                    accountId: expected.accountId,
+                    generation: expected.generation
+                  }),
+                  transitionId,
+                  signal: AbortSignal.any([controller.signal, final.signal])
+                });
+                disconnectPermits.set(permit, Date.now() + 5000);
+                const deadline = setTimeout(() => final.abort(), 5000);
+                let abortFinal: () => void = () => {};
+                try {
+                  await Promise.race([
+                    Promise.resolve().then(() => beforeDetach(permit)),
+                    new Promise<void>((resolve) => {
+                      abortFinal = resolve;
+                      permit.signal.addEventListener('abort', abortFinal, { once: true });
+                      if (permit.signal.aborted) resolve();
+                    })
+                  ]).catch(() => {});
+                } finally {
+                  disconnectPermits.delete(permit);
+                  final.abort();
+                  clearTimeout(deadline);
+                  permit.signal.removeEventListener('abort', abortFinal);
+                }
+              }
               try {
                 await offlineStorage.finishPersonalTransition(
                   expected,
@@ -253,4 +285,21 @@ export async function changePersonalAccount(
     if (controller.signal.aborted) void reconcile().catch(() => {});
     else await reconcile();
   }
+}
+
+const disconnectPermits = new WeakMap<DisconnectPermit, number>();
+export function isDisconnectPermitValid(
+  permit: DisconnectPermit,
+  scope: PersonalScope,
+  transitionId?: string
+): boolean {
+  const deadline = disconnectPermits.get(permit);
+  return (
+    deadline !== undefined &&
+    Date.now() < deadline &&
+    !permit.signal.aborted &&
+    snapshot.status === 'pausing' &&
+    samePersonalScope(permit.scope, scope) &&
+    (transitionId === undefined || permit.transitionId === transitionId)
+  );
 }
