@@ -1032,12 +1032,30 @@ describe('manual backup commit boundary', () => {
   let storage: typeof offlineStorage;
   let tx: any;
   let writes: any[];
+  let record: any;
+  let local: any;
+  let rows: any[];
   beforeEach(async () => {
     vi.resetModules();
     storage = (await import('./offline-storage')).offlineStorage;
     writes = [];
+    record = undefined;
+    rows = [];
+    local = JSON.parse(body).roster;
     tx = {
       objectStore: (store: string) => ({
+        openCursor: () => {
+          const request: any = {};
+          let index = 0;
+          const next = () =>
+            queueMicrotask(() => {
+              const row = rows[index++];
+              request.result = row ? { ...row, continue: next } : null;
+              request.onsuccess();
+            });
+          next();
+          return request;
+        },
         get: () => {
           const request: any = {};
           queueMicrotask(() => {
@@ -1047,11 +1065,16 @@ describe('manual backup commit boundary', () => {
                 : store === 'settings'
                   ? { syncEnabled: true }
                   : store === 'rosters'
-                    ? JSON.parse(body).roster
-                    : undefined;
+                    ? local
+                    : store === 'rosterSync'
+                      ? structuredClone(record)
+                      : undefined;
             request.onsuccess?.();
           });
           return request;
+        },
+        delete: (key: unknown) => {
+          writes.push({ store, key, deleted: true });
         },
         put: (value: unknown, key: unknown) => {
           writes.push({ store, value, key });
@@ -1150,5 +1173,166 @@ describe('manual backup commit boundary', () => {
       )
     ).rejects.toBeDefined();
     expect(writes).toHaveLength(0);
+  });
+  async function cycle() {
+    const pending = storage.beginRosterSyncCycle(scope, Date.now(), new AbortController().signal);
+    await vi.waitFor(() => expect(writes.length).toBe(1));
+    tx.oncomplete();
+    return pending;
+  }
+  const remote = (revision = operationId) =>
+    ({
+      schemaVersion: 1,
+      kind: 'roster',
+      edition: 'wh40k11ed',
+      revision,
+      roster: { ...JSON.parse(body).roster, name: 'Remote', updatedAt: '2020-01-01T00:00:00.000Z' }
+    }) as any;
+  const base = () => ({
+    revision: operationId,
+    pending: null,
+    queued: null,
+    blocked: false,
+    rejection: null
+  });
+  async function receive(document: any, authorization: any) {
+    writes.length = 0;
+    const pending = storage.receiveRemoteRoster(document, '"get"', authorization);
+    await vi.waitFor(() => expect(writes.some((w) => w.store === 'rosterSync')).toBe(true));
+    tx.oncomplete();
+    return pending;
+  }
+  it('receives creations replacements and markers without queueing local writes', async () => {
+    const authorization = await cycle();
+    local = null;
+    expect(await receive(remote(), authorization)).toBe('applied');
+    expect(writes.find((w) => w.store === 'rosters').value).toEqual(remote().roster);
+    record = base();
+    const revision = '22345678-1234-4123-8123-123456789abc';
+    expect(await receive(remote(revision), authorization)).toBe('applied');
+    expect(writes.find((w) => w.store === 'rosterSync').value).toMatchObject({
+      revision,
+      queued: null,
+      remote: { etag: '"get"', revision }
+    });
+    expect(
+      await receive(
+        {
+          schemaVersion: 1,
+          kind: 'roster',
+          edition: 'wh40k11ed',
+          revision,
+          id: 'r',
+          deleted: true,
+          updatedAt: null
+        },
+        authorization
+      )
+    ).toBe('applied');
+    expect(writes.find((w) => w.store === 'rosters').deleted).toBe(true);
+  });
+  it('preserves local work and base while replacing the remote conflict candidate', async () => {
+    const authorization = await cycle();
+    record = { ...base(), queued: { kind: 'delete', updatedAt: null } };
+    const revision = '22345678-1234-4123-8123-123456789abc';
+    expect(await receive(remote(revision), authorization)).toBe('conflict');
+    expect(writes).toHaveLength(1);
+    expect(writes[0].value).toMatchObject({
+      ...record,
+      blocked: true,
+      conflict: remote(revision),
+      remote: { etag: '"get"', revision }
+    });
+    record = writes[0].value;
+    expect(await receive(remote('32345678-1234-4123-8123-123456789abc'), authorization)).toBe(
+      'conflict'
+    );
+    expect(writes[0].value.revision).toBe(operationId);
+    expect(writes[0].value.conflict.revision).toBe('32345678-1234-4123-8123-123456789abc');
+  });
+  it('preserves unbased local documents and same-revision queued edits', async () => {
+    const authorization = await cycle();
+    expect(await receive(remote(), authorization)).toBe('unbased');
+    expect(writes).toHaveLength(1);
+    record = { ...base(), queued: { kind: 'upsert', roster: local } };
+    expect(await receive(remote(), authorization)).toBe('unchanged');
+    expect(writes).toHaveLength(1);
+    expect(writes[0].value.queued).toEqual(record.queued);
+  });
+  it('clarifies frozen attempts by exact operation and body and retains the following edit', async () => {
+    const authorization = await cycle();
+    record = {
+      ...base(),
+      revision: null,
+      pending: { operationId, body },
+      queued: { kind: 'delete', updatedAt: null }
+    };
+    expect(await receive({ ...remote(), roster: JSON.parse(body).roster }, authorization)).toBe(
+      'unchanged'
+    );
+    expect(writes[0].value).toMatchObject({
+      pending: null,
+      revision: operationId,
+      queued: record.queued
+    });
+    expect(await receive(remote(), authorization)).toBe('conflict');
+    expect(writes[0].value).toMatchObject({
+      pending: record.pending,
+      rejection: 'operation_reused'
+    });
+    record.revision = '22345678-1234-4123-8123-123456789abc';
+    record.pending.body = JSON.stringify({
+      ...JSON.parse(body),
+      expectedRevision: record.revision
+    });
+    expect(await receive(remote(record.revision), authorization)).toBe('uncertain');
+    expect(writes[0].value.pending).toEqual(record.pending);
+    expect(await receive(remote('32345678-1234-4123-8123-123456789abc'), authorization)).toBe(
+      'conflict'
+    );
+    expect(writes[0].value.pending).toEqual(record.pending);
+  });
+  it('does not publish an aborted reception and invalidates cache after a T09 confirmation', async () => {
+    const authorization = await cycle();
+    record = {
+      ...base(),
+      revision: null,
+      pending: { operationId, body },
+      remote: { etag: '"old"', revision: 'old' }
+    };
+    writes.length = 0;
+    const pending = storage.receiveRemoteRoster(remote(), '"get"', authorization);
+    const rejected = expect(pending).rejects.toMatchObject({ code: 'storage' });
+    await vi.waitFor(() => expect(writes.length).toBe(1));
+    tx.onabort();
+    await rejected;
+    writes.length = 0;
+    const settlement = storage.settleRosterTransfer(
+      { scope, transferGeneration: 0, id: 'r', operationId, body },
+      { kind: 'confirmed', revision: operationId },
+      authorization.signal
+    );
+    await vi.waitFor(() => expect(writes.length).toBe(1));
+    tx.oncomplete();
+    await settlement;
+    expect(writes[0].value.remote).toBeUndefined();
+  });
+
+  it('reads conflicts for the current attachment even without local rosters', async () => {
+    rows = [
+      { key: ['a', 1, 'deleted'], value: { ...base(), conflict: remote() } },
+      { key: ['b', 1, 'foreign'], value: { ...base(), conflict: remote() } },
+      { key: ['a', 2, 'stale'], value: { ...base(), conflict: remote() } },
+      { key: ['a', 1, 'legacy'], value: base() }
+    ];
+    let resolved = false;
+    const pending = storage.getRosterConflicts(scope).then((value) => {
+      resolved = true;
+      return value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(resolved).toBe(false);
+    tx.oncomplete();
+    expect(await pending).toEqual([{ id: 'deleted', document: remote() }]);
   });
 });

@@ -288,7 +288,9 @@ export function parseRosterRemoteState(value: unknown): RosterRemoteState {
   };
 }
 
-export function parseRosterListPage(value: unknown): import('../types/sync.js').RosterListPage {
+export function parseCollectionListPage(
+  value: unknown
+): import('../types/sync.js').CollectionListPage {
   const v = object(value, ['ids', 'nextCursor']);
   const ids = list(v.ids, 20, id);
   if (new Set(ids).size !== ids.length) invalid();
@@ -396,4 +398,38 @@ export function parseCollectionBackupDocument(value: unknown): CollectionBackupD
     collection: parseCollection(v.collection)
   };
 }
-export const parseCollectionListPage = parseRosterListPage;
+export function parseSyncEtag(value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    value.length > 1024 ||
+    !/^"[^"\x00-\x1f\x7f-\x9f]*"$/.test(value)
+  )
+    invalid();
+  return value as string;
+}
+
+export function parseRosterListPage(value: unknown): import('../types/sync.js').RosterListPage {
+  const v = object(value, ['ids', 'nextCursor', 'etags']);
+  const page = parseCollectionListPage({ ids: v.ids, nextCursor: v.nextCursor });
+  if (!Object.hasOwn(v, 'etags')) return page;
+  const etags = object(v.etags, page.ids);
+  return {
+    ...page,
+    etags: Object.fromEntries(
+      Object.entries(etags).map(([key, value]) => [key, parseSyncEtag(value)])
+    )
+  };
+}
+
+export function classifyRosterReception(input: {
+  localExists: boolean;
+  baseRevision: string | null;
+  remoteRevision: string;
+  dirty: boolean;
+  blocked: boolean;
+}): 'unchanged' | 'apply' | 'conflict' | 'unbased' {
+  if (input.blocked) return 'conflict';
+  if (input.baseRevision === null) return input.localExists || input.dirty ? 'unbased' : 'apply';
+  if (input.baseRevision === input.remoteRevision) return 'unchanged';
+  return input.dirty ? 'conflict' : 'apply';
+}

@@ -1,6 +1,6 @@
 import * as personalRuntime from '@/data/personal-session';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, renderHook, screen, waitFor, act } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { RosterProvider, useRoster } from './context';
 import { createMockRoster } from '@/test/mock-data';
@@ -8,7 +8,9 @@ import i18n from '@/i18n';
 
 // Mock offline storage using vi.hoisted for proper scoping
 const mockOfflineStorage = vi.hoisted(() => ({
+  getRosterEditorSnapshot: vi.fn(),
   getRoster: vi.fn(),
+  getRosterStrict: vi.fn(),
   saveRoster: vi.fn()
 }));
 
@@ -38,6 +40,13 @@ vi.mock('@/contexts/toast/context', () => ({
     removeToast: mockToastContext.removeToast
   })
 }));
+
+beforeEach(() => {
+  mockOfflineStorage.getRosterEditorSnapshot.mockImplementation(async (id: string) => ({
+    roster: await mockOfflineStorage.getRoster(id),
+    revision: null
+  }));
+});
 
 // Test component to consume the context
 const TestComponent = ({ rosterId: _rosterId }: { rosterId?: string }) => {
@@ -335,7 +344,8 @@ it('saves the same generated unit id that the editor displays', async () => {
       expect.objectContaining({
         units: [expect.objectContaining({ id: editor.state.units[0].id })]
       }),
-      { accountId: null, generation: 0 }
+      { accountId: null, generation: 0 },
+      expect.anything()
     )
   );
 });
@@ -373,7 +383,8 @@ it('preserves the latest edit when binding starts before the next render', async
   await waitFor(() =>
     expect(mockOfflineStorage.saveRoster).toHaveBeenLastCalledWith(
       expect.objectContaining({ name: 'Last edit' }),
-      { accountId: null, generation: 0 }
+      { accountId: null, generation: 0 },
+      expect.anything()
     )
   );
   expect(finished).toBe(false);
@@ -412,4 +423,92 @@ it('flushRoster waits for the current save and propagates its failure without re
     await rejected;
   });
   expect(mockOfflineStorage.saveRoster).toHaveBeenCalledTimes(1);
+});
+
+it('reloads committed remote changes without saving and disables a remotely deleted editor', async () => {
+  let notify!: () => void;
+  const unsubscribe = vi.fn();
+  vi.spyOn(personalRuntime, 'subscribeSyncState').mockImplementation((listener) => {
+    notify = listener;
+    return unsubscribe;
+  });
+  mockOfflineStorage.getRoster.mockResolvedValue(createMockRoster({ name: 'Original' }));
+  mockOfflineStorage.getRosterStrict.mockResolvedValue(createMockRoster({ name: 'Remote' }));
+  mockOfflineStorage.saveRoster.mockClear();
+  const { result, unmount } = renderHook(() => useRoster(), {
+    wrapper: ({ children }) => <RosterProvider rosterId="r">{children}</RosterProvider>
+  });
+  await waitFor(() => expect(result.current.state.name).toBe('Original'));
+  mockOfflineStorage.getRosterEditorSnapshot.mockImplementation(async (id: string) => ({
+    roster: await mockOfflineStorage.getRosterStrict(id),
+    revision: null
+  }));
+  await act(async () => notify());
+  await waitFor(() => expect(result.current.state.name).toBe('Remote'));
+  expect(mockOfflineStorage.saveRoster).not.toHaveBeenCalled();
+  mockOfflineStorage.getRosterStrict.mockResolvedValue(null);
+  await act(async () => notify());
+  await waitFor(() => expect(result.current.state.id).toBe(''));
+  expect(() => result.current.updateRosterDetails({ name: 'Resurrected' } as any)).toThrow();
+  expect(mockOfflineStorage.saveRoster).not.toHaveBeenCalled();
+  unmount();
+  expect(unsubscribe).toHaveBeenCalled();
+});
+it('retains a new local edit and its original storage snapshot during remote hydration', async () => {
+  let notify!: () => void;
+  vi.spyOn(personalRuntime, 'subscribeSyncState').mockImplementation((listener) => {
+    notify = listener;
+    return () => {};
+  });
+  mockOfflineStorage.getRoster.mockResolvedValue(createMockRoster({ name: 'Original' }));
+  let release!: (value: any) => void;
+  mockOfflineStorage.getRosterStrict.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      })
+  );
+  mockOfflineStorage.saveRoster.mockClear();
+  const { result } = renderHook(() => useRoster(), {
+    wrapper: ({ children }) => <RosterProvider rosterId="r">{children}</RosterProvider>
+  });
+  await waitFor(() => expect(result.current.state.name).toBe('Original'));
+  mockOfflineStorage.getRosterEditorSnapshot.mockImplementation(async (id: string) => ({
+    roster: await mockOfflineStorage.getRosterStrict(id),
+    revision: null
+  }));
+  act(() => notify());
+  await waitFor(() => expect(release).toBeDefined());
+  act(() => result.current.updateRosterDetails({ name: 'Local edit' } as any));
+  await act(async () => release(null));
+  expect(result.current.state.name).toBe('Local edit');
+  expect(mockOfflineStorage.saveRoster).toHaveBeenCalledWith(
+    expect.objectContaining({ name: 'Local edit' }),
+    expect.anything(),
+    expect.objectContaining({ roster: expect.objectContaining({ name: 'Original' }) })
+  );
+});
+it('ignores initial hydration superseded by a new local roster', async () => {
+  let release!: (value: any) => void;
+  mockOfflineStorage.getRoster.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      })
+  );
+  mockOfflineStorage.saveRoster.mockResolvedValue(undefined);
+  const { result } = renderHook(() => useRoster(), {
+    wrapper: ({ children }) => <RosterProvider rosterId="r">{children}</RosterProvider>
+  });
+  await waitFor(() => expect(release).toBeDefined());
+  act(() =>
+    result.current.createRoster({
+      name: 'New local',
+      factionId: 'SM',
+      maxPoints: 2000,
+      detachments: []
+    } as any)
+  );
+  await act(async () => release(createMockRoster({ name: 'Stale initial' })));
+  expect(result.current.state.name).toBe('New local');
 });

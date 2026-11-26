@@ -1,5 +1,5 @@
 import type { RosterRemoteState, RosterListPage } from '@depot/core';
-import { parseRosterRemoteState, parseRosterListPage } from '@depot/core/utils/sync';
+import { parseRosterRemoteState, parseRosterListPage, parseSyncEtag } from '@depot/core/utils/sync';
 import type { PrivateSyncSession } from '@/auth/keycloak';
 
 export class RosterReadError extends Error {
@@ -85,7 +85,9 @@ export async function readRosterPage(
 export async function readRemoteRoster(
   session: PrivateSyncSession,
   id: string
-): Promise<{ status: 'found'; document: RosterRemoteState } | { status: 'missing' }> {
+): Promise<
+  { status: 'found'; document: RosterRemoteState; etag: string | null } | { status: 'missing' }
+> {
   const response = await session.getRoster(id);
   const value = await read(response, session);
   if (response.status === 404) return { status: 'missing' };
@@ -103,7 +105,9 @@ export async function readRemoteRoster(
   try {
     const document = parseRosterRemoteState(value);
     if (('roster' in document ? document.roster.id : document.id) !== id) throw Error();
-    return { status: 'found', document };
+    const header = response.headers.get('etag');
+    const etag = header === null ? null : parseSyncEtag(header);
+    return { status: 'found', document, etag };
   } catch {
     throw new RosterReadError('invalid_response');
   }

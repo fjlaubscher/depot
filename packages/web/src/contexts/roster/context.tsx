@@ -8,7 +8,7 @@ import {
   useRef,
   useCallback
 } from 'react';
-import { offlineStorage } from '@/data/offline-storage';
+import { offlineStorage, type RosterEditorSnapshot } from '@/data/offline-storage';
 import { useToast } from '@/contexts/toast/context';
 import { useFactionsContext } from '@/contexts/factions/context';
 import { hydrateRoster } from '@/utils/refresh-user-data';
@@ -16,6 +16,7 @@ import { usePersonalSession } from '@/contexts/personal/context';
 import {
   runPersonalTask,
   registerPersonalEditor,
+  subscribeSyncState,
   isCurrentPersonalScope,
   getPersonalSession,
   PersonalSessionError
@@ -40,6 +41,9 @@ export const RosterProvider: FC<RosterProviderProps> = ({ children, rosterId }) 
   const { getDatasheet, getFactionManifest } = useFactionsContext();
   const { scope } = usePersonalSession();
   const latest = useRef(state);
+  const editor = useRef<RosterEditorSnapshot>({ roster: null, revision: null });
+  const deletedRemotely = useRef(false);
+  const editVersion = useRef(0);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const enqueueSave = useCallback(
     (roster: typeof state) => {
@@ -47,7 +51,9 @@ export const RosterProvider: FC<RosterProviderProps> = ({ children, rosterId }) 
       const previous = saveQueueRef.current;
       const pending = runPersonalTask(scope, async () => {
         await previous.catch(() => {});
-        await offlineStorage.saveRoster(roster, scope);
+        if (editor.current.roster?.id !== roster.id)
+          editor.current = { roster: null, revision: null };
+        await offlineStorage.saveRoster(roster, scope, editor.current);
       });
       saveQueueRef.current = pending;
       void pending.catch((error) => {
@@ -66,6 +72,10 @@ export const RosterProvider: FC<RosterProviderProps> = ({ children, rosterId }) 
     (action: RosterAction) => {
       if (!scope || !isCurrentPersonalScope(scope) || getPersonalSession().status !== 'ready')
         throw new PersonalSessionError('transition');
+      if (deletedRemotely.current && action.type !== 'CREATE_ROSTER')
+        throw new PersonalSessionError('transition');
+      deletedRemotely.current = false;
+      editVersion.current++;
       latest.current = rosterReducer(latest.current, action);
       setState(latest.current);
       if (latest.current.id) enqueueSave(latest.current);
@@ -77,7 +87,7 @@ export const RosterProvider: FC<RosterProviderProps> = ({ children, rosterId }) 
     return registerPersonalEditor(async () => {
       // Retry a previously reported disk failure without losing the editor's content.
       if (failed && latest.current.id && scope) {
-        saveQueueRef.current = offlineStorage.saveRoster(latest.current, scope);
+        saveQueueRef.current = offlineStorage.saveRoster(latest.current, scope, editor.current);
       }
       try {
         await saveQueueRef.current;
@@ -90,19 +100,43 @@ export const RosterProvider: FC<RosterProviderProps> = ({ children, rosterId }) 
 
   useEffect(() => {
     let active = true;
-    if (rosterId && scope)
+    let request = 0;
+    deletedRemotely.current = false;
+    const load = (remote: boolean) => {
+      const currentRequest = ++request;
+      const version = editVersion.current;
+      if (!rosterId || !scope) return;
       void runPersonalTask(scope, async () => {
-        const stored = await offlineStorage.getRoster(rosterId);
-        if (stored) {
-          const roster = await hydrateRoster(stored, { getDatasheet, getFactionManifest });
-          if (active && isCurrentPersonalScope(scope)) {
-            latest.current = rosterReducer(initialState, { type: 'SET_ROSTER', payload: roster });
-            setState(latest.current);
-          }
+        await saveQueueRef.current;
+        const snapshot = await offlineStorage.getRosterEditorSnapshot(rosterId, scope);
+        const stored = snapshot.roster;
+        const roster = stored
+          ? await hydrateRoster(stored, { getDatasheet, getFactionManifest })
+          : null;
+        if (
+          !active ||
+          currentRequest !== request ||
+          version !== editVersion.current ||
+          !isCurrentPersonalScope(scope)
+        )
+          return;
+        editor.current = snapshot;
+        if (roster) {
+          latest.current = rosterReducer(initialState, { type: 'SET_ROSTER', payload: roster });
+          deletedRemotely.current = false;
+          setState(latest.current);
+        } else if (remote) {
+          deletedRemotely.current = true;
+          latest.current = initialState;
+          setState(initialState);
         }
       }).catch((err) => console.error('Failed to load roster:', err));
+    };
+    load(false);
+    const unsubscribe = subscribeSyncState(() => load(true));
     return () => {
       active = false;
+      unsubscribe();
     };
   }, [rosterId, getDatasheet, getFactionManifest, scope]);
 

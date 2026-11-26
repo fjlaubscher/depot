@@ -1,4 +1,4 @@
-import type { SyncStoredRoster } from '@depot/core';
+import type { SyncStoredRoster, RosterRemoteState } from '@depot/core';
 import type { PersonalScope } from '../offline-storage';
 export type SyncTransferRecord = {
   revision: string | null;
@@ -8,6 +8,9 @@ export type SyncTransferRecord = {
 export type RosterSyncChange =
   { kind: 'upsert'; roster: SyncStoredRoster } | { kind: 'delete'; updatedAt: string | null };
 export type RosterSyncRecord = SyncTransferRecord & {
+  deletion?: { revision: string; updatedAt: string | null };
+  remote?: { etag: string; revision: string };
+  conflict?: RosterRemoteState;
   queued: RosterSyncChange | null;
   rejection: 'operation_reused' | null;
 };
@@ -50,3 +53,5 @@ export type SyncCycleAuthorization = SyncReadAuthorization & {
   cycleId: string;
   signal: AbortSignal;
 };
+
+export type RosterReceptionResult = 'applied' | 'unchanged' | 'conflict' | 'unbased' | 'uncertain';

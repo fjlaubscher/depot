@@ -50,7 +50,9 @@ it.skipIf(process.env.SYNC_S3_CONTRACT !== 'true')(
       const second = await store.list(listPrefix, first.nextCursor!);
       expect(second.nextCursor).toBeNull();
       expect(new Set([...first.keys, ...second.keys])).toEqual(new Set(listKeys));
-      expect((await store.get(second.keys[0]))!.body).toBe('{}');
+      const listed = (await store.get(second.keys[0]))!;
+      expect(listed.body).toBe('{}');
+      expect(second.etags?.[second.keys[0]]).toBe(listed.etag);
       expect(await store.get(key)).toBeNull();
       const created = await Promise.all([
         store.put(key, 'first', null),
@@ -59,6 +61,9 @@ it.skipIf(process.env.SYNC_S3_CONTRACT !== 'true')(
       expect([...created].sort()).toEqual(['precondition_failed', 'written']);
       const initial = (await store.get(key))!;
       expect(initial.body).toBe(created[0] === 'written' ? 'first' : 'second');
+      expect((await store.list(key.slice(0, key.lastIndexOf('/') + 1))).etags?.[key]).toBe(
+        initial.etag
+      );
       const replaced = await Promise.all([
         store.put(key, 'third', initial.etag),
         other.put(key, 'fourth', initial.etag)
@@ -66,6 +71,10 @@ it.skipIf(process.env.SYNC_S3_CONTRACT !== 'true')(
       expect([...replaced].sort()).toEqual(['precondition_failed', 'written']);
       const current = (await store.get(key))!;
       expect(current.body).toBe(replaced[0] === 'written' ? 'third' : 'fourth');
+      expect(current.etag).not.toBe(initial.etag);
+      expect((await store.list(key.slice(0, key.lastIndexOf('/') + 1))).etags?.[key]).toBe(
+        current.etag
+      );
       expect(await store.put(key, 'stale', initial.etag)).toBe('precondition_failed');
       expect(await store.put(key, 'exists', null)).toBe('precondition_failed');
       expect(await store.get(key)).toEqual(current);
@@ -96,7 +105,12 @@ it.skipIf(process.env.SYNC_S3_CONTRACT !== 'true')(
       const winner = (await store.get(key))!;
       if (deletionRace[0] !== 'written')
         expect(await store.put(key, marker, winner.etag)).toBe('written');
-      expect((await store.get(key))!.body).toBe(marker);
+      const deleted = (await store.get(key))!;
+      expect(deleted.body).toBe(marker);
+      expect(deleted.etag).not.toBe(full.etag);
+      expect((await store.list(key.slice(0, key.lastIndexOf('/') + 1))).etags?.[key]).toBe(
+        deleted.etag
+      );
       expect((await store.list(key.slice(0, key.lastIndexOf('/') + 1))).keys).toContain(key);
       const versions = await signed(`${bucketUrl}?versions&prefix=${encodeURIComponent(key)}`);
       expect(versions.ok).toBe(true);

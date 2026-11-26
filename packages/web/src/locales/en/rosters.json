@@ -1,5 +1,7 @@
 {
   "pages": {
+    "conflictsTitle": "Conflicting changes",
+    "conflictsMessage": "Some lists have changes that conflict with the server. Your local work is preserved.",
     "armies": "Armies",
     "armiesSubtitle": "Cabinets, lists, and later crusade",
     "collections": "Collections",

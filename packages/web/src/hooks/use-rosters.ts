@@ -1,6 +1,11 @@
 import { usePersonalSession } from '@/contexts/personal/context';
-import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
-import type { depot } from '@depot/core';
+import { useEffect } from 'react';
+import {
+  runPersonalTask,
+  isCurrentPersonalScope,
+  subscribeSyncState
+} from '@/data/personal-session';
+import type { depot, RosterRemoteState } from '@depot/core';
 import { offlineStorage } from '@/data/offline-storage';
 import { createRosterDuplicate } from '@depot/core/utils/roster';
 import { useFactionsContext } from '@/contexts/factions/context';
@@ -10,6 +15,7 @@ import { useTranslation } from 'react-i18next';
 
 interface UseRosters {
   rosters: depot.Roster[];
+  conflicts: Array<{ id: string; document: RosterRemoteState }>;
   loading: boolean;
   error: string | null;
   deleteRoster: (rosterId: string) => Promise<void>;
@@ -24,12 +30,24 @@ function useRosters(): UseRosters {
   const { data, loading, error, refresh } = useAsync(
     () =>
       runPersonalTask(scope!, async () => {
-        const stored = await offlineStorage.getAllRosters();
-        return Promise.all(
+        const [stored, conflicts] = await Promise.all([
+          offlineStorage.getAllRosters(),
+          scope?.accountId ? offlineStorage.getRosterConflicts(scope) : Promise.resolve([])
+        ]);
+        const rosters = await Promise.all(
           stored.map((roster) => hydrateRoster(roster, { getDatasheet, getFactionManifest }))
         );
+        return { rosters, conflicts, scope };
       }),
     [getDatasheet, getFactionManifest, scope]
+  );
+
+  useEffect(
+    () =>
+      subscribeSyncState(() => {
+        void refresh();
+      }),
+    [refresh]
   );
 
   const deleteRoster = (rosterId: string) =>
@@ -50,7 +68,8 @@ function useRosters(): UseRosters {
     });
 
   return {
-    rosters: data ?? [],
+    rosters: data?.rosters ?? [],
+    conflicts: data && data.scope === scope ? data.conflicts : [],
     loading,
     error,
     deleteRoster,

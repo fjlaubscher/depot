@@ -43,7 +43,11 @@ export type RosterBackupErrorCode =
   | 'revision_conflict'
   | 'too_large'
   | 'unavailable';
-export type RosterListPage = { ids: string[]; nextCursor: string | null };
+export type RosterListPage = {
+  ids: string[];
+  nextCursor: string | null;
+  etags?: Record<string, string>;
+};
 export type RosterReadErrorCode =
   | 'invalid_request'
   | 'unauthorized'

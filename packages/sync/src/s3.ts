@@ -1,6 +1,10 @@
 import { AwsClient } from 'aws4fetch';
 import { parseS3ListPage } from './s3-list.js';
-export type S3ListPage = { keys: string[]; nextCursor: string | null };
+export type S3ListPage = {
+  keys: string[];
+  nextCursor: string | null;
+  etags?: Record<string, string>;
+};
 
 export type S3Config = {
   endpoint: string;

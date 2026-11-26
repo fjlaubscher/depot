@@ -31,7 +31,8 @@ interface Props {
 const ListsPanel: React.FC<Props> = ({ children }) => {
   const { scope } = usePersonalSession();
   const { t } = useTranslation('rosters');
-  const { rosters, loading, error, deleteRoster, duplicateRoster, refresh } = useRosters();
+  const { rosters, conflicts, loading, error, deleteRoster, duplicateRoster, refresh } =
+    useRosters();
   const { collections } = useCollections();
   const { showToast } = useToast();
   const { dataVersion, getDatasheet, getFactionManifest } = useFactionsContext();
@@ -149,6 +150,16 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
 
   const body = (
     <div className="flex flex-col gap-4">
+      {conflicts.length > 0 ? (
+        <Alert
+          variant="warning"
+          title={t('pages.conflictsTitle')}
+          role="status"
+          data-testid="roster-conflicts-notice"
+        >
+          <p className="text-sm">{t('pages.conflictsMessage')}</p>
+        </Alert>
+      ) : null}
       {hasStaleRosters ? (
         <Alert variant="info" title={t('pages.staleLists')} data-testid="stale-rosters-notice">
           <p className="text-sm">{t('pages.staleListsMessage')}</p>

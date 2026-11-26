@@ -72,6 +72,9 @@ export const registerPersonalEditor = (flush: () => Promise<void>) => {
     editors.delete(flush);
   };
 };
+export async function drainPersonalEditors(): Promise<void> {
+  await Promise.all([...tasks, ...[...editors].map((flush) => flush())]);
+}
 async function holdShared() {
   if (releaseShared || !supported()) return;
   await new Promise<void>((resolve, reject) => {

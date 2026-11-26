@@ -38,3 +38,18 @@ it('rejects_malformed_or_ambiguous_pages', () => {
   ])
     expect(() => parseS3ListPage(xml, prefix, 'old')).toThrow();
 });
+
+it('preserves valid ETags per key and rejects ambiguous validators', () => {
+  const entry = `<Contents><Key>${prefix}a.json</Key><ETag>&quot;one&quot;</ETag></Contents>`;
+  expect(parseS3ListPage(page(entry), prefix)).toEqual({
+    keys: [prefix + 'a.json'],
+    nextCursor: null,
+    etags: { [prefix + 'a.json']: '"one"' }
+  });
+  for (const contents of [
+    entry.replace('&quot;one&quot;', 'W/&quot;one&quot;'),
+    entry.replace('</ETag>', '</ETag><ETag>&quot;two&quot;</ETag>')
+  ]) {
+    expect(() => parseS3ListPage(page(contents), prefix)).toThrow();
+  }
+});

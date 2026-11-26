@@ -5,7 +5,10 @@ import {
   toSyncStoredCollection,
   parseRosterBackupDocument,
   toSyncStoredRoster,
-  parseRosterWriteRequest
+  parseRosterWriteRequest,
+  parseRosterRemoteState,
+  parseSyncEtag,
+  classifyRosterReception
 } from '@depot/core/utils/sync';
 import {
   SyncTransferError,
@@ -14,6 +17,7 @@ import {
   type DisconnectPermit,
   type SyncTransferRecord,
   type RosterSyncRecord,
+  type RosterReceptionResult,
   type RosterSyncChange,
   type RosterTransferSettlement,
   type CollectionTransferRecord,
@@ -26,6 +30,7 @@ import type {
   depot,
   SyncStoredRoster,
   RosterBackupDocument,
+  RosterRemoteState,
   CollectionBackupDocument
 } from '@depot/core';
 import { mergeSettingsWithDefaults } from '@/constants/settings';
@@ -134,6 +139,8 @@ const normalizeCollection = (collection: depot.Collection): depot.Collection => 
 };
 
 // Database connection with proper error handling
+export type RosterEditorSnapshot = { roster: depot.StoredRoster | null; revision: string | null };
+
 class OfflineStorage {
   private dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -519,6 +526,127 @@ class OfflineStorage {
     });
   }
 
+  async receiveRemoteRoster(
+    document: RosterRemoteState,
+    etag: string | null,
+    cycle: SyncCycleAuthorization
+  ): Promise<RosterReceptionResult> {
+    const validated = parseRosterRemoteState(document);
+    if (etag !== null) parseSyncEtag(etag);
+    if (this.checkRosterSyncCycle(cycle, cycle.scope)) throw new SyncTransferError('scope');
+    const id = 'roster' in validated ? validated.roster.id : validated.id;
+    return this.syncTransaction<RosterReceptionResult>(
+      cycle.scope,
+      async (tx, generation) => {
+        this.checkRosterSyncCycle(cycle, cycle.scope, generation);
+        const rosters = tx.objectStore(STORES.ROSTERS);
+        const store = tx.objectStore(STORES.ROSTER_SYNC);
+        const key = [cycle.scope.accountId!, cycle.scope.generation, id];
+        const local = await req(rosters.get(id));
+        const current: RosterSyncRecord = (await req(store.get(key))) ?? {
+          revision: null,
+          pending: null,
+          queued: null,
+          blocked: false,
+          rejection: null
+        };
+        let decision: RosterReceptionResult;
+        if (current.pending) {
+          const request = parseRosterWriteRequest(JSON.parse(current.pending.body));
+          if (validated.revision === current.pending.operationId) {
+            const sent = parseRosterRemoteState({
+              schemaVersion: 1,
+              kind: 'roster',
+              edition: 'wh40k11ed',
+              revision: request.operationId,
+              ...('roster' in request
+                ? { roster: request.roster }
+                : { id: request.id, deleted: true, updatedAt: request.updatedAt })
+            });
+            if (JSON.stringify(sent) === JSON.stringify(validated)) {
+              current.revision = validated.revision;
+              current.pending = null;
+              // An earlier blocking anomaly still requires explicit resolution.
+              decision = current.blocked || current.rejection ? 'conflict' : 'unchanged';
+            } else {
+              current.rejection = 'operation_reused';
+              decision = 'conflict';
+            }
+          } else if (validated.revision !== request.expectedRevision) {
+            decision = 'conflict';
+          } else {
+            decision = current.blocked || current.rejection ? 'conflict' : 'uncertain';
+          }
+        } else {
+          const classified = classifyRosterReception({
+            localExists: !!local,
+            baseRevision: current.revision,
+            remoteRevision: validated.revision,
+            dirty: !!(current.queued || current.rejection),
+            blocked: current.blocked
+          });
+          decision = classified === 'apply' ? 'applied' : classified;
+        }
+        if (decision === 'applied') {
+          if ('roster' in validated) rosters.put(validated.roster);
+          else rosters.delete(id);
+          current.revision = validated.revision;
+        }
+        if (current.revision === validated.revision) {
+          if ('roster' in validated) delete current.deletion;
+          else current.deletion = { revision: validated.revision, updatedAt: validated.updatedAt };
+        }
+        if (decision === 'conflict' || decision === 'unbased') {
+          current.blocked = true;
+          current.conflict = validated;
+        }
+        if (etag === null) delete current.remote;
+        else current.remote = { etag, revision: validated.revision };
+        store.put(current, key);
+        return decision;
+      },
+      cycle.signal,
+      [STORES.ROSTERS]
+    ).then((result) => {
+      notifySyncState();
+      return result;
+    });
+  }
+
+  async getRosterConflicts(
+    expected: PersonalScope
+  ): Promise<Array<{ id: string; document: RosterRemoteState }>> {
+    return this.syncTransaction(
+      expected,
+      async (tx) =>
+        new Promise((resolve, reject) => {
+          const conflicts: Array<{ id: string; document: RosterRemoteState }> = [];
+          const cursor = tx.objectStore(STORES.ROSTER_SYNC).openCursor();
+          cursor.onerror = () => reject(cursor.error);
+          cursor.onsuccess = () => {
+            const row = cursor.result;
+            if (!row) {
+              resolve(conflicts);
+              return;
+            }
+            const [account, generation, id] = row.key as [string, number, string];
+            const record = row.value as RosterSyncRecord;
+            if (
+              account === expected.accountId &&
+              generation === expected.generation &&
+              record.conflict
+            )
+              conflicts.push({ id, document: record.conflict });
+            row.continue();
+          };
+        }),
+      undefined,
+      [],
+      undefined,
+      false
+    );
+  }
+
   async applyRemoteCollection(
     document: CollectionBackupDocument,
     authorization: SyncReadAuthorization,
@@ -830,6 +958,12 @@ class OfflineStorage {
           return;
         }
         const request = parseRosterWriteRequest(JSON.parse(attempt.body));
+        if (result.kind === 'confirmed' && current.remote?.revision !== result.revision)
+          delete current.remote;
+        if (result.kind === 'confirmed') {
+          if ('roster' in request) delete current.deletion;
+          else current.deletion = { revision: result.revision, updatedAt: request.updatedAt };
+        }
         store.put(
           {
             ...current,
@@ -1227,43 +1361,104 @@ class OfflineStorage {
     id: string,
     expected: PersonalScope,
     change: RosterSyncChange,
-    write: (store: IDBObjectStore) => void
+    write: (store: IDBObjectStore) => void,
+    editor?: RosterEditorSnapshot
   ): Promise<void> {
     return this.personalTransaction<void>([STORES.ROSTERS, STORES.ROSTER_SYNC], (tx, state) => {
       if (!samePersonalScope(state, expected)) throw new Error('Obsolete personal scope');
-      write(tx.objectStore(STORES.ROSTERS));
-      if (!state.accountId) return;
+      const rosters = tx.objectStore(STORES.ROSTERS);
+      if (!editor && !state.accountId) {
+        write(rosters);
+        return;
+      }
       const store = tx.objectStore(STORES.ROSTER_SYNC);
-      const key = [state.accountId, state.generation, id];
-      const read = store.get(key);
-      read.onsuccess = () => {
-        try {
-          const current: RosterSyncRecord = read.result ?? {
-            revision: null,
-            pending: null,
-            blocked: false,
-            queued: null,
-            rejection: null
-          };
-          store.put({ ...current, queued: change }, key);
-        } catch {
-          tx.abort();
+      const key = [state.accountId!, state.generation, id];
+      void (async () => {
+        const [present, record] = await Promise.all([
+          editor ? req(rosters.get(id)) : Promise.resolve(undefined),
+          state.accountId ? req(store.get(key)) : Promise.resolve(undefined)
+        ]);
+        const current: RosterSyncRecord = record ?? {
+          revision: null,
+          pending: null,
+          blocked: false,
+          queued: null,
+          rejection: null
+        };
+        if (
+          editor &&
+          (current.revision !== editor.revision ||
+            JSON.stringify(present ?? null) !== JSON.stringify(editor.roster))
+        ) {
+          if (
+            !state.accountId ||
+            !current.revision ||
+            current.pending ||
+            current.queued ||
+            current.blocked ||
+            current.rejection
+          )
+            throw new Error('Obsolete roster editor');
+          // Preserve the edit against its original base when reception committed first.
+          current.conflict = parseRosterRemoteState({
+            schemaVersion: 1,
+            kind: 'roster',
+            edition: 'wh40k11ed',
+            revision: current.revision,
+            ...(present
+              ? { roster: toSyncStoredRoster(present) }
+              : {
+                  id,
+                  deleted: true,
+                  updatedAt: current.deletion?.updatedAt ?? null
+                })
+          });
+          current.revision = editor.revision;
+          current.blocked = true;
+          delete current.deletion;
         }
-      };
+        write(rosters);
+        if (state.accountId) store.put({ ...current, queued: change }, key);
+      })().catch(() => tx.abort());
     }).then(() => notifySyncState());
   }
 
+  async getRosterEditorSnapshot(
+    id: string,
+    expected: PersonalScope
+  ): Promise<RosterEditorSnapshot> {
+    return this.personalTransaction([STORES.ROSTERS, STORES.ROSTER_SYNC], (tx, state, done) => {
+      if (!samePersonalScope(state, expected)) throw new Error('Obsolete personal scope');
+      void Promise.all([
+        req(tx.objectStore(STORES.ROSTERS).get(id)),
+        state.accountId
+          ? req(tx.objectStore(STORES.ROSTER_SYNC).get([state.accountId, state.generation, id]))
+          : Promise.resolve(undefined)
+      ])
+        .then(([roster, record]) =>
+          done({ roster: roster ?? null, revision: record?.revision ?? null })
+        )
+        .catch(() => tx.abort());
+    });
+  }
+
   // Roster Operations
-  async saveRoster(roster: depot.Roster, expected: PersonalScope): Promise<void> {
+  async saveRoster(
+    roster: depot.Roster,
+    expected: PersonalScope,
+    editor?: RosterEditorSnapshot
+  ): Promise<void> {
     const stored = stampTimestamps(toStoredRoster(normalizeRoster(roster)));
-    return this.writeRoster(
+    await this.writeRoster(
       stored.id,
       expected,
       { kind: 'upsert', roster: queuedRoster(stored) },
       (store) => {
         store.put(stored);
-      }
+      },
+      editor
     );
+    if (editor) editor.roster = stored;
   }
 
   async getRosterStrict(rosterId: string): Promise<depot.StoredRoster | null> {

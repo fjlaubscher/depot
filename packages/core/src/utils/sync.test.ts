@@ -5,6 +5,8 @@ import {
   parseCollectionBackupDocument,
   toSyncStoredCollection,
   parseCollectionListPage,
+  parseSyncEtag,
+  classifyRosterReception,
   parseRosterListPage,
   parseRosterBackupRequest,
   parseRosterBackupDocument,
@@ -307,4 +309,38 @@ it('validates_collections_without_array_count_limits', () => {
     nextCursor: null
   });
   expect(() => parseCollectionListPage({ ids: ['c', 'c'], nextCursor: null })).toThrow();
+});
+
+it('accepts optional roster validators without enriching collections', () => {
+  const page = { ids: ['list'], nextCursor: null, etags: { list: '"opaque"' } };
+  expect(parseRosterListPage(page)).toEqual(page);
+  expect(() => parseCollectionListPage(page)).toThrow();
+  expect(() => parseRosterListPage({ ...page, etags: { other: '"a"' } })).toThrow();
+  expect(() =>
+    parseRosterListPage({ ids: Array.from({ length: 21 }, (_, i) => `r${i}`), nextCursor: null })
+  ).toThrow();
+  for (const value of ['W/"weak"', 'bare', '"a\n"', '"a"b"', '"' + 'a'.repeat(1023) + '"', null]) {
+    expect(() => parseSyncEtag(value)).toThrow();
+  }
+  expect(parseSyncEtag('"opaque-2"')).toBe('"opaque-2"');
+});
+it('classifies reception by revision and local intent only', () => {
+  const input = {
+    localExists: true,
+    baseRevision: 'base',
+    remoteRevision: 'base',
+    dirty: true,
+    blocked: false
+  };
+  expect(classifyRosterReception(input)).toBe('unchanged');
+  expect(classifyRosterReception({ ...input, remoteRevision: 'new' })).toBe('conflict');
+  expect(classifyRosterReception({ ...input, baseRevision: null })).toBe('unbased');
+  expect(classifyRosterReception({ ...input, blocked: true })).toBe('conflict');
+  expect(classifyRosterReception({ ...input, dirty: false, remoteRevision: 'new' })).toBe('apply');
+  expect(
+    classifyRosterReception({ ...input, baseRevision: null, localExists: false, dirty: false })
+  ).toBe('apply');
+  expect(classifyRosterReception({ ...input, baseRevision: null, localExists: false })).toBe(
+    'unbased'
+  );
 });

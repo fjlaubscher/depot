@@ -1,3 +1,4 @@
+import { abortable, withRosterSyncLock } from './roster-cycle';
 import {
   parseRosterWriteRequest,
   parseRosterRemoteState,
@@ -9,7 +10,6 @@ import {
   runPersonalTask,
   getPersonalSession,
   isCurrentPersonalScope,
-  subscribePersonalSession,
   isDisconnectPermitValid
 } from '../personal-session';
 import { readRemoteRoster } from './roster-read';
@@ -42,53 +42,6 @@ export type RosterPushSummary = {
     | 'storage';
 };
 
-// Network promises may ignore abort; observe them without retaining the transfer lock.
-function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-    if (signal.aborted) abort();
-  });
-}
-async function locked<T>(
-  expected: PersonalScope,
-  signal: AbortSignal,
-  disconnect: DisconnectPermit | undefined,
-  work: (signal: AbortSignal) => Promise<T>
-): Promise<T> {
-  if (!navigator.locks) throw new SyncTransferError('disabled');
-  const timeout = new AbortController();
-  const timer = setTimeout(
-    () => timeout.abort(new DOMException('deadline', 'TimeoutError')),
-    25000
-  );
-  const combined = AbortSignal.any([
-    signal,
-    timeout.signal,
-    ...(disconnect ? [disconnect.signal] : [])
-  ]);
-  const unsubscribe = subscribePersonalSession(() => {
-    if (
-      (!disconnect || !isDisconnectPermitValid(disconnect, expected)) &&
-      (getPersonalSession().status !== 'ready' || !isCurrentPersonalScope(expected))
-    )
-      timeout.abort();
-  });
-  try {
-    return await abortable(
-      navigator.locks.request('depot-sync-manual', { signal: combined }, async () => {
-        combined.throwIfAborted();
-        return abortable(work(combined), combined);
-      }),
-      combined
-    );
-  } finally {
-    timeout.abort();
-    clearTimeout(timer);
-    unsubscribe();
-  }
-}
 async function bodyFor(id: string, record: RosterSyncRecord | null): Promise<string> {
   if (record?.pending) {
     parseRosterWriteRequest(JSON.parse(record.pending.body));
@@ -276,7 +229,7 @@ export async function transferRoster(
 ): Promise<RosterTransferResult> {
   let availability: SyncAvailability = { transferGeneration: 0, remaining: 0, nextAllowedAt: 0 };
   try {
-    return await locked(expected, signal, undefined, async (combined) => {
+    return await withRosterSyncLock(expected, signal, undefined, async (combined) => {
       await abortable(runPersonalTask(expected, flush), combined);
       if (!navigator.onLine) throw new SyncTransferError('disabled');
       const record = await offlineStorage.getRosterSync(id, expected);
@@ -325,7 +278,7 @@ export async function pushQueuedRosters(
       if (lastCounts.remaining === lastCounts.blocked)
         return { confirmed, ...lastCounts, stop: lastCounts.remaining ? 'partial' : 'complete' };
     }
-    await locked(expected, signal, disconnect, async (combined) => {
+    await withRosterSyncLock(expected, signal, disconnect, async (combined) => {
       const ids = await offlineStorage.listQueuedRosterIds(expected, combined, disconnect);
       const executable: string[] = [];
       lastCounts = { remaining: ids.length, blocked: 0 };

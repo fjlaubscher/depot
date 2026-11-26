@@ -32,13 +32,15 @@ it('readsDeletionAsFoundWithoutApplyingIt', async () => {
   const marker = { ...envelope, id: 'r', deleted: true, updatedAt: null };
   expect(await readRemoteRoster(session(Response.json(marker)), 'r')).toEqual({
     status: 'found',
-    document: marker
+    document: marker,
+    etag: null
   });
 });
 it('reads_valid_pages_documents_and_explicit_absence', async () => {
   expect(await readRemoteRoster(session(Response.json(document)), 'r')).toEqual({
     status: 'found',
-    document
+    document,
+    etag: null
   });
   expect(
     await readRemoteRoster(session(Response.json({ error: 'not_found' }, { status: 404 })), 'r')
@@ -98,4 +100,13 @@ it('cancels_response_consumption', async () => {
   controller.abort();
   await rejected;
   expect(cancelled).toBe(true);
+});
+
+it('uses only the GET validator and rejects malformed validators', async () => {
+  expect(
+    await readRemoteRoster(session(Response.json(document, { headers: { ETag: '"get"' } })), 'r')
+  ).toEqual({ status: 'found', document, etag: '"get"' });
+  await expect(
+    readRemoteRoster(session(Response.json(document, { headers: { ETag: 'W/"weak"' } })), 'r')
+  ).rejects.toMatchObject({ code: 'invalid_response' });
 });

@@ -100,3 +100,20 @@ it('keepsDeletionVisibleInDiscoveryAndDistinguishesItFromAbsence', async () => {
   s.get.mockResolvedValue({ body: JSON.stringify({ ...marker, id: 'other' }), etag: '"marker"' });
   expect((await call(s, 'r')).status).toBe(422);
 });
+
+it('forwards listing and GET validators without object reads for a page', async () => {
+  const s = store();
+  s.list.mockResolvedValue({
+    keys: ['accounts/a/rosters/r.json'],
+    nextCursor: null,
+    etags: { 'accounts/a/rosters/r.json': '"listed"', 'accounts/b/rosters/r.json': '"foreign"' }
+  } as never);
+  expect(await (await call(s)).json()).toEqual({
+    ids: ['r'],
+    nextCursor: null,
+    etags: { r: '"listed"' }
+  });
+  expect(s.list).toHaveBeenCalledTimes(1);
+  expect(s.get).not.toHaveBeenCalled();
+  expect((await call(s, 'r')).headers.get('etag')).toBe('"private"');
+});

@@ -13,6 +13,7 @@ vi.mock('./create-roster-sheet', () => ({
 
 const mockUseRosters = vi.hoisted(() => ({
   rosters: [] as depot.Roster[],
+  conflicts: [] as any[],
   loading: false,
   error: null as string | null,
   deleteRoster: vi.fn(),
@@ -38,11 +39,26 @@ vi.mock('@/hooks/use-collections', () => ({
 describe('ListsPanel', () => {
   beforeEach(() => {
     mockUseRosters.rosters = [];
+    mockUseRosters.conflicts = [];
     mockUseRosters.loading = false;
     mockUseRosters.error = null;
     mockUseCollections.collections = [];
   });
 
+  it('signals conflicts in both languages even after local deletion', async () => {
+    mockUseRosters.conflicts = [{ id: 'deleted', document: {} }];
+    render(<ListsPanel />, { wrapper: TestWrapper });
+    expect(screen.getByTestId('roster-conflicts-notice')).toHaveTextContent(
+      'Some lists have changes that conflict with the server. Your local work is preserved.'
+    );
+    await act(() => i18n.changeLanguage('fr'));
+    expect(screen.getByTestId('roster-conflicts-notice')).toHaveTextContent(
+      'Certaines listes ont des modifications en conflit avec le serveur. Votre travail local est conservé.'
+    );
+    expect(screen.getByTestId('empty-rosters')).toBeInTheDocument();
+    expect(screen.getByTestId('roster-conflicts-notice').querySelector('button')).toBeNull();
+    await act(() => i18n.changeLanguage('en'));
+  });
   it('shows a rosters empty state', () => {
     render(
       <TestWrapper>
@@ -50,6 +66,7 @@ describe('ListsPanel', () => {
       </TestWrapper>
     );
 
+    expect(screen.queryByTestId('roster-conflicts-notice')).not.toBeInTheDocument();
     expect(screen.getByTestId('empty-rosters')).toHaveTextContent('No rosters yet');
     expect(screen.queryByText('No lists yet')).not.toBeInTheDocument();
   });
