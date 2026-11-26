@@ -18,6 +18,8 @@ const mockUseRosters = vi.hoisted(() => ({
   error: null as string | null,
   deleteRoster: vi.fn(),
   duplicateRoster: vi.fn(),
+  getConflict: vi.fn().mockResolvedValue(null),
+  resolveConflict: vi.fn(),
   refresh: vi.fn()
 }));
 vi.mock('@/hooks/use-rosters', () => ({
@@ -56,7 +58,7 @@ describe('ListsPanel', () => {
       'Certaines listes ont des modifications en conflit avec le serveur. Votre travail local est conservé.'
     );
     expect(screen.getByTestId('empty-rosters')).toBeInTheDocument();
-    expect(screen.getByTestId('roster-conflicts-notice').querySelector('button')).toBeNull();
+    expect(screen.getByRole('button', { name: /Examiner le conflit/ })).toBeInTheDocument();
     await act(() => i18n.changeLanguage('en'));
   });
   it('shows a rosters empty state', () => {

@@ -1076,6 +1076,10 @@ describe('manual backup commit boundary', () => {
         delete: (key: unknown) => {
           writes.push({ store, key, deleted: true });
         },
+        add: (value: unknown, key: unknown) => {
+          writes.push({ store, value, key, added: true });
+          return {};
+        },
         put: (value: unknown, key: unknown) => {
           writes.push({ store, value, key });
           return {};
@@ -1292,6 +1296,42 @@ describe('manual backup commit boundary', () => {
     );
     expect(writes[0].value.pending).toEqual(record.pending);
   });
+  it('retires only blocked attempts proven inexecutable and preserves following work', async () => {
+    const authorization = await cycle();
+    const other = '32345678-1234-4123-8123-123456789abc';
+    for (const queued of [null, { kind: 'delete', updatedAt: null }]) {
+      record = {
+        ...base(),
+        revision: null,
+        blocked: true,
+        conflict: remote(other),
+        pending: { operationId, body },
+        queued
+      };
+      expect(await receive(remote(other), authorization)).toBe('conflict');
+      expect(writes[0].value).toMatchObject({
+        pending: null,
+        revision: null,
+        blocked: true,
+        conflict: remote(other),
+        queued: queued ?? { kind: 'upsert', roster: JSON.parse(body).roster }
+      });
+      expect(writes.some((w) => w.store === 'rosters')).toBe(false);
+    }
+    record = {
+      ...base(),
+      revision: null,
+      blocked: true,
+      conflict: remote(other),
+      pending: { operationId, body },
+      queued: null
+    };
+    expect(await receive({ ...remote(), roster: JSON.parse(body).roster }, authorization)).toBe(
+      'conflict'
+    );
+    expect(writes[0].value).toMatchObject({ pending: null, revision: operationId, blocked: true });
+  });
+
   it('does not publish an aborted reception and invalidates cache after a T09 confirmation', async () => {
     const authorization = await cycle();
     record = {
@@ -1316,6 +1356,178 @@ describe('manual backup commit boundary', () => {
     tx.oncomplete();
     await settlement;
     expect(writes[0].value.remote).toBeUndefined();
+  });
+
+  async function snapshot() {
+    const pending = storage.getRosterConflict('r', scope);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    tx.oncomplete();
+    return pending;
+  }
+  async function resolve(snapshot: any, choice: any) {
+    writes.length = 0;
+    const pending = storage.resolveRosterConflict(snapshot, choice);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    tx.oncomplete();
+    return pending;
+  }
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false]
+  ])(
+    'accepts received versions without echoing them (remote=%s local=%s)',
+    async (present, localPresent) => {
+      if (!localPresent) local = null;
+      const { roster: _, ...envelope } = remote();
+      const document = present
+        ? remote()
+        : { ...envelope, id: 'r', deleted: true, updatedAt: null };
+      record = {
+        ...base(),
+        blocked: true,
+        conflict: document,
+        queued: { kind: 'delete', updatedAt: null },
+        remote: { etag: '"get"', revision: operationId }
+      };
+      const shown = await snapshot();
+      expect(await resolve(shown, { kind: 'server' })).toEqual({
+        kind: 'resolved',
+        copyId: null,
+        queued: false
+      });
+      expect(writes.find((w) => w.store === 'rosters')).toMatchObject(
+        present ? { value: document.roster } : { deleted: true }
+      );
+      expect(writes.find((w) => w.store === 'rosterSync').value).toEqual({
+        ...base(),
+        ...(present ? {} : { deletion: { revision: operationId, updatedAt: null } }),
+        remote: record.remote
+      });
+    }
+  );
+  it.each([true, false])(
+    'keeps local content and deletion dates against the chosen revision (present=%s)',
+    async (present) => {
+      if (!present) local = null;
+      const updatedAt = '2020-01-01T00:00:00Z';
+      record = {
+        ...base(),
+        blocked: true,
+        conflict: remote(),
+        queued: { kind: 'delete', updatedAt }
+      };
+      const shown = await snapshot();
+      expect(await resolve(shown, { kind: 'local' })).toEqual({
+        kind: 'resolved',
+        copyId: null,
+        queued: true
+      });
+      expect(writes.some((w) => w.store === 'rosters')).toBe(false);
+      expect(writes.find((w) => w.store === 'rosterSync').value).toMatchObject({
+        ...base(),
+        queued: present ? { kind: 'upsert', roster: local } : { kind: 'delete', updatedAt }
+      });
+    }
+  );
+  it('queues local recreation against the received deletion revision without changing dates', async () => {
+    const { roster: _, ...envelope } = remote();
+    record = {
+      ...base(),
+      revision: null,
+      blocked: true,
+      conflict: { ...envelope, id: 'r', deleted: true, updatedAt: null }
+    };
+    const shown = await snapshot();
+    expect(await resolve(shown, { kind: 'local' })).toMatchObject({
+      kind: 'resolved',
+      queued: true
+    });
+    expect(writes.find((w) => w.store === 'rosterSync').value).toMatchObject({
+      revision: operationId,
+      pending: null,
+      queued: { kind: 'upsert', roster: local }
+    });
+    expect(writes.some((w) => w.store === 'rosters')).toBe(false);
+  });
+  it.each([true, false])(
+    'copies local work while accepting a remote list or marker (present=%s)',
+    async (present) => {
+      const { roster: _, ...envelope } = remote();
+      const document = present
+        ? remote()
+        : { ...envelope, id: 'r', deleted: true, updatedAt: null };
+      record = { ...base(), blocked: true, conflict: document };
+      const result = await resolve(await snapshot(), { kind: 'both', copyName: 'R (conflict)' });
+      expect(result).toMatchObject({ kind: 'resolved', queued: true });
+      const copy = writes.find((w) => w.store === 'rosters' && w.added).value;
+      expect(copy).toMatchObject({ name: 'R (conflict)', points: local.points });
+      expect(copy.id).not.toBe('r');
+      expect(writes.find((w) => w.store === 'rosterSync' && w.added).value).toMatchObject({
+        revision: null,
+        pending: null,
+        blocked: false,
+        queued: { kind: 'upsert', roster: { id: copy.id } }
+      });
+      expect(writes.find((w) => w.store === 'rosters' && !w.added)).toMatchObject(
+        present ? { value: document.roster } : { deleted: true }
+      );
+      local = null;
+      expect(await resolve(await snapshot(), { kind: 'both', copyName: 'Invalid' })).toEqual({
+        kind: 'stale'
+      });
+      expect(writes).toEqual([]);
+    }
+  );
+  it('rejects a changed local document or tracking without publishing a choice', async () => {
+    record = { ...base(), blocked: true, conflict: remote() };
+    const shown = await snapshot();
+    local = { ...local, name: 'Edited elsewhere' };
+    expect(await resolve(shown, { kind: 'local' })).toEqual({ kind: 'stale' });
+    expect(writes).toEqual([]);
+    local = shown!.local;
+    record.queued = { kind: 'delete', updatedAt: null };
+    expect(await resolve(shown, { kind: 'server' })).toEqual({ kind: 'stale' });
+    expect(writes).toEqual([]);
+  });
+  it('prepares only an exact blocked replay in an admitted cycle', async () => {
+    const authorization = await cycle();
+    const revision = '22345678-1234-4123-8123-123456789abc';
+    const frozen = {
+      operationId,
+      body: JSON.stringify({ ...JSON.parse(body), expectedRevision: revision })
+    };
+    record = { ...base(), blocked: true, conflict: remote(revision), pending: frozen };
+    writes.length = 0;
+    const prepared = storage.prepareRosterConflictReplay('r', frozen, authorization);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    tx.oncomplete();
+    expect(await prepared).toMatchObject({ ...frozen, id: 'r', scope });
+    expect(writes).toEqual([]);
+    await expect(
+      storage.prepareRosterConflictReplay('r', { ...frozen, body }, authorization)
+    ).rejects.toMatchObject({ code: 'stale_base' });
+    record.rejection = 'operation_reused';
+    await expect(
+      storage.prepareRosterConflictReplay('r', frozen, authorization)
+    ).rejects.toMatchObject({ code: 'stale_base' });
+  });
+  it('rejects stale conflict even with identical content', async () => {
+    record = { ...base(), blocked: true, conflict: remote() };
+    const shown = await snapshot();
+    record.conflict.revision = '22345678-1234-4123-8123-123456789abc';
+    expect(await resolve(shown, { kind: 'server' })).toEqual({ kind: 'stale' });
+    expect(writes).toEqual([]);
+  });
+  it('does not resolve pending or reused operations', async () => {
+    for (const extra of [{ pending: { operationId, body } }, { rejection: 'operation_reused' }]) {
+      record = { ...base(), blocked: true, conflict: remote(), ...extra };
+      expect(await resolve(await snapshot(), { kind: 'server' })).toEqual({
+        kind: extra.pending ? 'clarification_required' : 'anomaly'
+      });
+      expect(writes).toEqual([]);
+    }
   });
 
   it('reads conflicts for the current attachment even without local rosters', async () => {

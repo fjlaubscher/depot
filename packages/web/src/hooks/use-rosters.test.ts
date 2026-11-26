@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
 import type { depot } from '@depot/core';
 import useRosters from './use-rosters';
-import { notifySyncState } from '@/data/personal-session';
+import { drainPersonalEditors, notifySyncState } from '@/data/personal-session';
 import i18n from '@/i18n';
 import { createMockRoster, mockDatasheet, mockDetachment, mockRoster } from '@/test/mock-data';
 
@@ -12,6 +12,7 @@ vi.mock('@/data/personal-session', () => {
   return {
     getPersonalSession: () => snapshot,
     subscribePersonalSession: () => () => {},
+    drainPersonalEditors: vi.fn().mockResolvedValue(undefined),
     runPersonalTask: async (_: unknown, work: () => Promise<unknown>) => work(),
     isCurrentPersonalScope: () => true,
     subscribeSyncState: (listener: () => void) => {
@@ -28,6 +29,8 @@ vi.mock('@/data/personal-session', () => {
 const mockOfflineStorage = vi.hoisted(() => ({
   getAllRosters: vi.fn(),
   getRosterConflicts: vi.fn().mockResolvedValue([]),
+  getRosterConflict: vi.fn(),
+  resolveRosterConflict: vi.fn(),
   saveRoster: vi.fn(),
   deleteRoster: vi.fn()
 }));
@@ -47,6 +50,37 @@ vi.mock('@/contexts/factions/context', () => ({
 }));
 
 describe('useRosters', () => {
+  it('drains editors before recording a local choice and refreshes only after commit', async () => {
+    mockOfflineStorage.getAllRosters.mockResolvedValue([]);
+    const { result } = renderHook(() => useRosters());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const snapshot = {
+      scope: { accountId: 'a', generation: 1 },
+      id: 'r',
+      local: null,
+      record: {}
+    } as any;
+    mockOfflineStorage.getRosterConflict.mockResolvedValue(snapshot);
+    expect(await result.current.getConflict('r')).toEqual(snapshot);
+    mockOfflineStorage.resolveRosterConflict.mockResolvedValue({ kind: 'stale' });
+    const reads = mockOfflineStorage.getAllRosters.mock.calls.length;
+    await act(async () => {
+      await result.current.resolveConflict(snapshot, { kind: 'server' });
+    });
+    expect(mockOfflineStorage.getAllRosters).toHaveBeenCalledTimes(reads);
+    expect(vi.mocked(drainPersonalEditors).mock.invocationCallOrder[0]).toBeLessThan(
+      mockOfflineStorage.resolveRosterConflict.mock.invocationCallOrder[0]
+    );
+    mockOfflineStorage.resolveRosterConflict.mockResolvedValue({
+      kind: 'resolved',
+      queued: true,
+      copyId: null
+    });
+    await act(async () => {
+      await result.current.resolveConflict(snapshot, { kind: 'local' });
+    });
+    expect(mockOfflineStorage.getAllRosters).toHaveBeenCalledTimes(reads + 1);
+  });
   it('refreshes conflict metadata after commits and unsubscribes on unmount', async () => {
     mockOfflineStorage.getAllRosters.mockResolvedValue([]);
     const { result, unmount } = renderHook(() => useRosters());

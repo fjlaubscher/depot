@@ -17,6 +17,9 @@ import {
   type DisconnectPermit,
   type SyncTransferRecord,
   type RosterSyncRecord,
+  type RosterConflictSnapshot,
+  type RosterConflictChoice,
+  type RosterConflictResolution,
   type RosterReceptionResult,
   type RosterSyncChange,
   type RosterTransferSettlement,
@@ -37,7 +40,7 @@ import { mergeSettingsWithDefaults } from '@/constants/settings';
 import { normalizeDatasheetWargear } from '@depot/core/utils/wargear';
 import { normalizeUnit } from '@/contexts/roster/reducer';
 import { toStoredCollection, toStoredRoster } from '@depot/core/utils/saved';
-import { getRosterDetachments } from '@depot/core/utils/roster';
+import { copyStoredRosterForConflict, getRosterDetachments } from '@depot/core/utils/roster';
 import type { CachedFaction } from '@/types/offline';
 
 // Database configuration constants
@@ -296,7 +299,11 @@ class OfflineStorage {
 
   private async personalTransaction<T>(
     stores: string[],
-    work: (transaction: IDBTransaction, state: PersonalState, done: (value: T) => void) => void
+    work: (
+      transaction: IDBTransaction,
+      state: PersonalState,
+      done: (value: T) => void
+    ) => void | Promise<void>
   ): Promise<T> {
     const db = await this.getDB();
     return new Promise<T>((resolve, reject) => {
@@ -309,8 +316,13 @@ class OfflineStorage {
       const read = tx.objectStore(STORES.PERSONAL_STATE).get('current');
       read.onsuccess = () => {
         try {
-          work(tx, read.result ?? { ...initialPersonalState }, (value) => {
-            result = value;
+          Promise.resolve(
+            work(tx, read.result ?? { ...initialPersonalState }, (value) => {
+              result = value;
+            })
+          ).catch((error) => {
+            failure = error;
+            tx.abort();
           });
         } catch (error) {
           failure = error;
@@ -573,6 +585,13 @@ class OfflineStorage {
               decision = 'conflict';
             }
           } else if (validated.revision !== request.expectedRevision) {
+            if (current.blocked && !current.rejection) {
+              current.queued ??=
+                'roster' in request
+                  ? { kind: 'upsert', roster: request.roster }
+                  : { kind: 'delete', updatedAt: request.updatedAt };
+              current.pending = null;
+            }
             decision = 'conflict';
           } else {
             decision = current.blocked || current.rejection ? 'conflict' : 'uncertain';
@@ -611,6 +630,112 @@ class OfflineStorage {
       notifySyncState();
       return result;
     });
+  }
+
+  async getRosterConflict(
+    id: string,
+    expected: PersonalScope
+  ): Promise<RosterConflictSnapshot | null> {
+    return this.personalTransaction(
+      [STORES.ROSTERS, STORES.ROSTER_SYNC],
+      async (tx, state, done) => {
+        if (!expected.accountId || !samePersonalScope(state, expected) || state.transitionId)
+          throw new Error('Obsolete personal scope');
+        const [local, record] = await Promise.all([
+          req(tx.objectStore(STORES.ROSTERS).get(id)),
+          req(tx.objectStore(STORES.ROSTER_SYNC).get([expected.accountId, expected.generation, id]))
+        ]);
+        done(record?.conflict ? { scope: expected, id, local: local ?? null, record } : null);
+      }
+    );
+  }
+
+  async resolveRosterConflict(
+    snapshot: RosterConflictSnapshot,
+    choice: RosterConflictChoice
+  ): Promise<RosterConflictResolution> {
+    const result = await this.personalTransaction<RosterConflictResolution>(
+      [STORES.ROSTERS, STORES.ROSTER_SYNC],
+      async (tx, state, done) => {
+        const { scope, id } = snapshot;
+        if (!scope.accountId || !samePersonalScope(state, scope) || state.transitionId)
+          throw new Error('Obsolete personal scope');
+        const rosters = tx.objectStore(STORES.ROSTERS);
+        const tracking = tx.objectStore(STORES.ROSTER_SYNC);
+        const key = [scope.accountId, scope.generation, id];
+        const [local, current] = await Promise.all([req(rosters.get(id)), req(tracking.get(key))]);
+        if (
+          !current?.conflict ||
+          JSON.stringify(local ?? null) !== JSON.stringify(snapshot.local) ||
+          JSON.stringify(current) !== JSON.stringify(snapshot.record)
+        ) {
+          done({ kind: 'stale' });
+          return;
+        }
+        if (current.rejection) {
+          done({ kind: 'anomaly' });
+          return;
+        }
+        if (current.pending) {
+          done({ kind: 'clarification_required' });
+          return;
+        }
+        if (choice.kind === 'both' && !local) {
+          done({ kind: 'stale' });
+          return;
+        }
+        const remote = current.conflict as RosterRemoteState;
+        const record: RosterSyncRecord = {
+          revision: remote.revision,
+          pending: null,
+          queued: null,
+          blocked: false,
+          rejection: null,
+          ...(!('roster' in remote)
+            ? { deletion: { revision: remote.revision, updatedAt: remote.updatedAt } }
+            : {}),
+          ...(current.remote?.revision === remote.revision ? { remote: current.remote } : {})
+        };
+        let copyId: string | null = null;
+        if (choice.kind === 'local') {
+          record.queued = local
+            ? { kind: 'upsert', roster: queuedRoster(local) }
+            : {
+                kind: 'delete',
+                updatedAt:
+                  current.queued?.kind === 'delete'
+                    ? current.queued.updatedAt
+                    : (current.deletion?.updatedAt ?? null)
+              };
+        } else {
+          if (choice.kind === 'both') {
+            const copy = copyStoredRosterForConflict(
+              local,
+              choice.copyName,
+              new Date().toISOString()
+            );
+            copyId = copy.id;
+            rosters.add(copy);
+            tracking.add(
+              {
+                revision: null,
+                pending: null,
+                blocked: false,
+                rejection: null,
+                queued: { kind: 'upsert', roster: queuedRoster(copy) }
+              },
+              [scope.accountId, scope.generation, copy.id]
+            );
+          }
+          if ('roster' in remote) rosters.put(remote.roster);
+          else rosters.delete(id);
+        }
+        tracking.put(record, key);
+        done({ kind: 'resolved', copyId, queued: choice.kind !== 'server' });
+      }
+    );
+    if (result.kind === 'resolved') notifySyncState();
+    return result;
   }
 
   async getRosterConflicts(
@@ -924,6 +1049,42 @@ class OfflineStorage {
     });
   }
 
+  async prepareRosterConflictReplay(
+    id: string,
+    pending: NonNullable<RosterSyncRecord['pending']>,
+    cycle: SyncCycleAuthorization
+  ): Promise<SyncTransferAttempt> {
+    if (this.checkRosterSyncCycle(cycle, cycle.scope)) throw new SyncTransferError('scope');
+    return this.syncTransaction(
+      cycle.scope,
+      async (tx, generation) => {
+        this.checkRosterSyncCycle(cycle, cycle.scope, generation);
+        const current: RosterSyncRecord | undefined = await req(
+          tx
+            .objectStore(STORES.ROSTER_SYNC)
+            .get([cycle.scope.accountId!, cycle.scope.generation, id])
+        );
+        if (
+          !current?.blocked ||
+          !current.conflict ||
+          current.rejection ||
+          current.pending?.operationId !== pending.operationId ||
+          current.pending.body !== pending.body
+        )
+          throw new SyncTransferError('stale_base');
+        const request = parseRosterWriteRequest(JSON.parse(pending.body));
+        if (
+          request.operationId !== pending.operationId ||
+          ('roster' in request ? request.roster.id : request.id) !== id ||
+          current.conflict.revision !== request.expectedRevision
+        )
+          throw new SyncTransferError('stale_base');
+        return { scope: cycle.scope, transferGeneration: generation, id, ...pending };
+      },
+      cycle.signal
+    );
+  }
+
   async settleRosterTransfer(
     attempt: SyncTransferAttempt,
     result: RosterTransferSettlement,
@@ -976,7 +1137,7 @@ class OfflineStorage {
                 : 'roster' in request
                   ? { kind: 'upsert', roster: request.roster }
                   : { kind: 'delete', updatedAt: request.updatedAt }),
-            blocked: false
+            blocked: !!current.conflict || current.blocked
           },
           key
         );

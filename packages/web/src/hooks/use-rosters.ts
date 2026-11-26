@@ -1,10 +1,16 @@
 import { usePersonalSession } from '@/contexts/personal/context';
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import {
   runPersonalTask,
+  drainPersonalEditors,
   isCurrentPersonalScope,
   subscribeSyncState
 } from '@/data/personal-session';
+import type {
+  RosterConflictSnapshot,
+  RosterConflictChoice,
+  RosterConflictResolution
+} from '@/data/sync/types';
 import type { depot, RosterRemoteState } from '@depot/core';
 import { offlineStorage } from '@/data/offline-storage';
 import { createRosterDuplicate } from '@depot/core/utils/roster';
@@ -20,6 +26,11 @@ interface UseRosters {
   error: string | null;
   deleteRoster: (rosterId: string) => Promise<void>;
   duplicateRoster: (roster: depot.Roster, dataVersion?: string | null) => Promise<depot.Roster>;
+  getConflict: (id: string) => Promise<RosterConflictSnapshot | null>;
+  resolveConflict: (
+    snapshot: RosterConflictSnapshot,
+    choice: RosterConflictChoice
+  ) => Promise<RosterConflictResolution>;
   refresh: () => Promise<void>;
 }
 
@@ -67,6 +78,23 @@ function useRosters(): UseRosters {
       return duplicatedRoster;
     });
 
+  const getConflict = useCallback(
+    (id: string) => runPersonalTask(scope!, () => offlineStorage.getRosterConflict(id, scope!)),
+    [scope]
+  );
+
+  const resolveConflict = useCallback(
+    async (snapshot: RosterConflictSnapshot, choice: RosterConflictChoice) => {
+      await drainPersonalEditors();
+      return runPersonalTask(scope!, async () => {
+        const result = await offlineStorage.resolveRosterConflict(snapshot, choice);
+        if (result.kind === 'resolved' && isCurrentPersonalScope(scope!)) await refresh();
+        return result;
+      });
+    },
+    [scope, refresh]
+  );
+
   return {
     rosters: data?.rosters ?? [],
     conflicts: data && data.scope === scope ? data.conflicts : [],
@@ -74,6 +102,8 @@ function useRosters(): UseRosters {
     error,
     deleteRoster,
     duplicateRoster,
+    getConflict,
+    resolveConflict,
     refresh
   };
 }

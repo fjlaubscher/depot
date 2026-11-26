@@ -148,6 +148,41 @@ async function send(
     return 'uncertain';
   }
 }
+export async function clarifyRosterConflictInCycle(
+  id: string,
+  cycle: SyncCycleAuthorization
+): Promise<'confirmed' | 'rejected' | 'uncertain' | 'anomaly' | 'unchanged'> {
+  const record = await offlineStorage.getRosterSync(id, cycle.scope);
+  if (record?.rejection) return 'anomaly';
+  if (!record?.blocked || !record.pending) return 'unchanged';
+  try {
+    const remote = await abortable(
+      withSyncSession(cycle, (session) => readRemoteRoster(session, id), cycle.signal),
+      cycle.signal
+    );
+    cycle.signal.throwIfAborted();
+    if (remote.status !== 'found') return 'uncertain';
+    await offlineStorage.receiveRemoteRoster(remote.document, remote.etag, cycle);
+    const current = await offlineStorage.getRosterSync(id, cycle.scope);
+    if (current?.rejection) return 'anomaly';
+    if (!current?.pending)
+      return remote.document.revision === record.pending.operationId ? 'confirmed' : 'rejected';
+    const request = parseRosterWriteRequest(JSON.parse(record.pending.body));
+    if (remote.document.revision !== request.expectedRevision) return 'uncertain';
+    const attempt = await offlineStorage.prepareRosterConflictReplay(id, record.pending, cycle);
+    const status = await abortable(
+      withSyncSession(attempt, (session) => writeResponse(id, attempt, session), cycle.signal),
+      cycle.signal
+    );
+    if ((await offlineStorage.getRosterSync(id, cycle.scope))?.rejection) return 'anomaly';
+    return status === 'confirmed' ? 'confirmed' : status === 'rejected' ? 'rejected' : 'uncertain';
+  } catch (error) {
+    cycle.signal.throwIfAborted();
+    if (error instanceof SyncTransferError) throw error;
+    return 'uncertain';
+  }
+}
+
 async function writeResponse(
   id: string,
   attempt: SyncTransferAttempt,
@@ -285,7 +320,12 @@ export async function pushQueuedRosters(
       for (const id of ids) {
         const record = await offlineStorage.getRosterSync(id, expected, disconnect);
         if (record?.blocked || record?.rejection) lastCounts.blocked++;
-        if (record && !record.blocked && !record.rejection && (record.pending || record.queued))
+        if (
+          record &&
+          !record.rejection &&
+          (record.pending || (!record.blocked && record.queued)) &&
+          (!record.blocked || !disconnect)
+        )
           executable.push(id);
       }
       if (!executable.length) return;
@@ -307,6 +347,10 @@ export async function pushQueuedRosters(
             break;
           }
           let record = await offlineStorage.getRosterSync(id, expected, disconnect);
+          if (record?.blocked) {
+            await clarifyRosterConflictInCycle(id, cycle);
+            continue;
+          }
           const max = record?.pending ? 2 : 1;
           for (let i = 0; i < max; i++) {
             combined.throwIfAborted();

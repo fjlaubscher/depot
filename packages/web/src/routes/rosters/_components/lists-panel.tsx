@@ -1,6 +1,6 @@
 import { usePersonalSession } from '@/contexts/personal/context';
 import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
-import React, { useState, type ReactNode } from 'react';
+import React, { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 
@@ -21,6 +21,7 @@ import ImportButton from '@/components/shared/import-button';
 import LibraryCard from '@/components/shared/library-card';
 import { RosterEmptyState } from '@/components/shared/roster';
 import CreateRosterSheet from './create-roster-sheet';
+import { RosterConflictSheet } from './roster-conflict-sheet';
 
 type Slots = { toolbar: ReactNode; body: ReactNode };
 
@@ -41,6 +42,17 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
     dataVersion && rosters.some((roster) => roster.dataVersion !== dataVersion)
   );
 
+  const conflictTrigger = useRef<HTMLButtonElement | null>(null);
+  const closeConflict = () => {
+    setConflictId(null);
+    requestAnimationFrame(() => {
+      const trigger = conflictTrigger.current;
+      if (trigger?.isConnected) trigger.focus();
+      else
+        document.querySelector<HTMLButtonElement>('[data-testid="import-roster-button"]')?.focus();
+    });
+  };
+  const [conflictId, setConflictId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
   const handleDeleteRoster = async (rosterId: string) => {
@@ -157,7 +169,24 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
           role="status"
           data-testid="roster-conflicts-notice"
         >
-          <p className="text-sm">{t('pages.conflictsMessage')}</p>
+          <div className="flex flex-col gap-2">
+            <p className="text-sm">{t('pages.conflictsMessage')}</p>
+            {conflicts.map(({ id, document }) => (
+              <Button
+                key={id}
+                variant="secondary"
+                className="h-auto min-h-11 whitespace-normal break-words py-2"
+                onClick={(event) => {
+                  conflictTrigger.current = event.currentTarget;
+                  setConflictId(id);
+                }}
+              >
+                {t('conflicts.examine')} :{' '}
+                {rosters.find((r) => r.id === id)?.name ??
+                  ('roster' in document ? document.roster.name : id)}
+              </Button>
+            ))}
+          </div>
         </Alert>
       ) : null}
       {hasStaleRosters ? (
@@ -226,6 +255,7 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
           })}
         </div>
       )}
+      <RosterConflictSheet id={conflictId} onClose={closeConflict} />
       <CreateRosterSheet open={createOpen} onClose={() => setCreateOpen(false)} />
     </div>
   );

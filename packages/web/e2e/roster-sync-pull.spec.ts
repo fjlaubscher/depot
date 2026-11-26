@@ -141,7 +141,7 @@ test('persists a conflict against local deletion and displays it in French and E
     /Some lists have changes that conflict with the server. Your local work is preserved./
   );
   await expect(page.getByTestId('empty-rosters')).toBeVisible();
-  await expect(notice.getByRole('button')).toHaveCount(0);
+  await expect(notice.getByRole('button', { name: /Examine conflict/ })).toHaveCount(1);
   await page.keyboard.press('Tab');
   expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY');
   await page.goto('/settings');

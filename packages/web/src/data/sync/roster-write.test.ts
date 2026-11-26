@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   getRosterStrict: vi.fn(),
   getSyncAvailability: vi.fn(),
   prepareRosterTransfer: vi.fn(),
+  prepareRosterConflictReplay: vi.fn(),
+  receiveRemoteRoster: vi.fn(),
   settleRosterTransfer: vi.fn(),
   withSyncSession: vi.fn(),
   put: vi.fn()
@@ -22,7 +24,7 @@ vi.mock('../personal-session', () => ({
   isCurrentPersonalScope: () => true
 }));
 import { SyncTransferError } from './types';
-import { transferRoster, pushQueuedRosters } from './roster-write';
+import { transferRoster, pushQueuedRosters, clarifyRosterConflictInCycle } from './roster-write';
 const scope = { accountId: 'a', generation: 1 };
 const operationId = '12345678-1234-4123-8123-123456789abc';
 const roster = {
@@ -402,4 +404,64 @@ it('returnsCancellationSummaryWithoutReadingThroughAnAbortedSignal', async () =>
     remaining: 1,
     stop: 'cancelled'
   });
+});
+
+it('clarifies blocked pending without sending queued work', async () => {
+  const record = {
+    revision: null,
+    pending: { operationId, body },
+    blocked: true,
+    queued: { kind: 'delete', updatedAt: null },
+    rejection: null
+  };
+  mocks.getRosterSync.mockResolvedValueOnce(record).mockResolvedValue({ ...record, pending: null });
+  mocks.get.mockResolvedValue(
+    Response.json({
+      schemaVersion: 1,
+      kind: 'roster',
+      edition: 'wh40k11ed',
+      revision: '22345678-1234-4123-8123-123456789abc',
+      roster
+    })
+  );
+  const cycle = await mocks.beginRosterSyncCycle(scope, Date.now(), signal());
+  expect(await clarifyRosterConflictInCycle('r', cycle)).toBe('rejected');
+  expect(mocks.get).toHaveBeenCalledTimes(1);
+  expect(mocks.put).not.toHaveBeenCalled();
+  expect(mocks.receiveRemoteRoster).toHaveBeenCalledTimes(1);
+  expect(mocks.beginRosterSyncCycle).toHaveBeenCalledTimes(1);
+});
+it('replays only exact pending against unchanged base', async () => {
+  const revision = '22345678-1234-4123-8123-123456789abc';
+  const frozen = JSON.stringify({ ...JSON.parse(body), expectedRevision: revision });
+  const record = {
+    revision,
+    pending: { operationId, body: frozen },
+    blocked: true,
+    queued: { kind: 'delete', updatedAt: null },
+    rejection: null
+  };
+  mocks.getRosterSync.mockResolvedValue(record);
+  mocks.get.mockResolvedValue(
+    Response.json({ schemaVersion: 1, kind: 'roster', edition: 'wh40k11ed', revision, roster })
+  );
+  mocks.prepareRosterConflictReplay.mockResolvedValue({
+    id: 'r',
+    scope,
+    operationId,
+    body: frozen,
+    transferGeneration: 0
+  });
+  const cycle = await mocks.beginRosterSyncCycle(scope, Date.now(), signal());
+  expect(await clarifyRosterConflictInCycle('r', cycle)).toBe('confirmed');
+  expect(mocks.put).toHaveBeenCalledWith('r', frozen);
+  expect(mocks.prepareRosterTransfer).not.toHaveBeenCalled();
+});
+it.each(['missing', 'error'])('keeps blocked pending on %s reads', async (kind) => {
+  mocks.getRosterSync.mockResolvedValue({ pending: { operationId, body }, blocked: true });
+  if (kind === 'error') mocks.get.mockRejectedValue(Error('offline'));
+  const cycle = await mocks.beginRosterSyncCycle(scope, Date.now(), signal());
+  expect(await clarifyRosterConflictInCycle('r', cycle)).toBe('uncertain');
+  expect(mocks.receiveRemoteRoster).not.toHaveBeenCalled();
+  expect(mocks.put).not.toHaveBeenCalled();
 });
