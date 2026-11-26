@@ -426,7 +426,7 @@ it('flushRoster waits for the current save and propagates its failure without re
 });
 
 it('reloads committed remote changes without saving and disables a remotely deleted editor', async () => {
-  let notify!: () => void;
+  let notify!: Parameters<typeof personalRuntime.subscribeSyncState>[0];
   const unsubscribe = vi.fn();
   vi.spyOn(personalRuntime, 'subscribeSyncState').mockImplementation((listener) => {
     notify = listener;
@@ -443,11 +443,11 @@ it('reloads committed remote changes without saving and disables a remotely dele
     roster: await mockOfflineStorage.getRosterStrict(id),
     revision: null
   }));
-  await act(async () => notify());
+  await act(async () => notify('refresh'));
   await waitFor(() => expect(result.current.state.name).toBe('Remote'));
   expect(mockOfflineStorage.saveRoster).not.toHaveBeenCalled();
   mockOfflineStorage.getRosterStrict.mockResolvedValue(null);
-  await act(async () => notify());
+  await act(async () => notify('refresh'));
   await waitFor(() => expect(result.current.state.id).toBe(''));
   expect(() => result.current.updateRosterDetails({ name: 'Resurrected' } as any)).toThrow();
   expect(mockOfflineStorage.saveRoster).not.toHaveBeenCalled();
@@ -455,7 +455,7 @@ it('reloads committed remote changes without saving and disables a remotely dele
   expect(unsubscribe).toHaveBeenCalled();
 });
 it('retains a new local edit and its original storage snapshot during remote hydration', async () => {
-  let notify!: () => void;
+  let notify!: Parameters<typeof personalRuntime.subscribeSyncState>[0];
   vi.spyOn(personalRuntime, 'subscribeSyncState').mockImplementation((listener) => {
     notify = listener;
     return () => {};
@@ -477,7 +477,7 @@ it('retains a new local edit and its original storage snapshot during remote hyd
     roster: await mockOfflineStorage.getRosterStrict(id),
     revision: null
   }));
-  act(() => notify());
+  act(() => notify('refresh'));
   await waitFor(() => expect(release).toBeDefined());
   act(() => result.current.updateRosterDetails({ name: 'Local edit' } as any));
   await act(async () => release(null));

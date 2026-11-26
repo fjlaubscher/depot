@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({
   finishRosterSyncCycle: vi.fn(),
   checkRosterSyncCycle: vi.fn(),
   getSyncAvailability: vi.fn(),
+  getRosterSyncProgress: vi.fn(),
+  updateRosterSyncProgress: vi.fn(),
   drain: vi.fn()
 }));
 vi.mock('../offline-storage', () => ({
@@ -60,6 +62,11 @@ beforeEach(() => {
   }));
   m.getSyncAvailability.mockResolvedValue({ transferGeneration: 0 });
   m.getRosterSync.mockResolvedValue(null);
+  let progress = { cursor: null, visitedCursors: [], lastExchangeAt: null };
+  m.getRosterSyncProgress.mockImplementation(async () => progress);
+  m.updateRosterSyncProgress.mockImplementation(async (_, patch) => {
+    progress = { ...progress, ...patch };
+  });
   m.drain.mockResolvedValue(undefined);
   m.receiveRemoteRoster.mockResolvedValue('applied');
   m.list.mockImplementation(async () => Response.json({ ids: ['r'], nextCursor: null }));
@@ -240,4 +247,41 @@ it('ignores late responses after cancellation or transfer disablement', async ()
   });
   expect((await pullRosters(scope, scope, signal())).stop).toBe('disabled');
   expect(m.receiveRemoteRoster).not.toHaveBeenCalled();
+});
+
+it('resumes the interrupted page', async () => {
+  m.list.mockImplementation(async (cursor) =>
+    Response.json(
+      cursor === null
+        ? { ids: [], nextCursor: 'page-2' }
+        : { ids: ['r', 's'], nextCursor: null, etags: { r: '"get"' } }
+    )
+  );
+  m.get.mockImplementationOnce(async () =>
+    Response.json(document('r'), { headers: { ETag: '"get"' } })
+  );
+  m.get.mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }));
+  expect((await pullRosters(scope, scope, signal())).stop).toBe('partial');
+  expect(await m.getRosterSyncProgress()).toMatchObject({ cursor: 'page-2' });
+  m.getRosterSync.mockImplementation(async (id) =>
+    id === 'r' ? { revision, remote: { revision, etag: '"get"' } } : null
+  );
+  expect((await pullRosters(scope, scope, signal())).stop).toBe('complete');
+  expect(m.list.mock.calls.map(([cursor]) => cursor)).toEqual([null, 'page-2', 'page-2']);
+  expect(m.get.mock.calls.map(([id]) => id)).toEqual(['r', 's', 's']);
+});
+it('rejects repeated cursors across cycles', async () => {
+  m.getRosterSyncProgress.mockResolvedValue({ cursor: 'B', visitedCursors: ['A'] });
+  m.list.mockResolvedValue(Response.json({ ids: ['r'], nextCursor: 'A' }));
+  expect((await pullRosters(scope, scope, signal())).stop).toBe('invalid_remote');
+  expect(m.receiveRemoteRoster).not.toHaveBeenCalled();
+});
+it.each([400, 503])('clears a rejected saved cursor (HTTP %i)', async (status) => {
+  m.getRosterSyncProgress.mockResolvedValue({ cursor: 'A', visitedCursors: [] });
+  m.list.mockResolvedValue(Response.json({ error: 'unavailable' }, { status }));
+  expect((await pullRosters(scope, scope, signal())).stop).toBe('partial');
+  expect(m.updateRosterSyncProgress).toHaveBeenCalledWith(expect.anything(), {
+    cursor: null,
+    visitedCursors: []
+  });
 });

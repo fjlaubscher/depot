@@ -1033,6 +1033,7 @@ describe('manual backup commit boundary', () => {
   let tx: any;
   let writes: any[];
   let record: any;
+  let transferGeneration: number;
   let local: any;
   let rows: any[];
   beforeEach(async () => {
@@ -1040,6 +1041,7 @@ describe('manual backup commit boundary', () => {
     storage = (await import('./offline-storage')).offlineStorage;
     writes = [];
     record = undefined;
+    transferGeneration = 0;
     rows = [];
     local = JSON.parse(body).roster;
     tx = {
@@ -1056,7 +1058,7 @@ describe('manual backup commit boundary', () => {
           next();
           return request;
         },
-        get: () => {
+        get: (key: string) => {
           const request: any = {};
           queueMicrotask(() => {
             request.result =
@@ -1068,7 +1070,9 @@ describe('manual backup commit boundary', () => {
                     ? local
                     : store === 'rosterSync'
                       ? structuredClone(record)
-                      : undefined;
+                      : store === 'syncControl' && key === 'current'
+                        ? { transferGeneration }
+                        : undefined;
             request.onsuccess?.();
           });
           return request;
@@ -1178,8 +1182,48 @@ describe('manual backup commit boundary', () => {
     ).rejects.toBeDefined();
     expect(writes).toHaveLength(0);
   });
-  async function cycle() {
-    const pending = storage.beginRosterSyncCycle(scope, Date.now(), new AbortController().signal);
+  it('persists progress for the current scope', async () => {
+    const read = storage.getRosterSyncProgress(scope);
+    await vi.waitFor(() => expect(tx.oncomplete).toBeTypeOf('function'));
+    await Promise.resolve();
+    tx.oncomplete();
+    expect(await read).toEqual({
+      cursor: null,
+      visitedCursors: [],
+      lastExchangeAt: null,
+      lastCycle: null
+    });
+    const authorization = await cycle();
+    const update = storage.updateRosterSyncProgress(authorization, { cursor: 'page-2' });
+    await vi.waitFor(() =>
+      expect(writes).toContainEqual({
+        store: 'syncControl',
+        key: ['roster-progress', scope.accountId, scope.generation],
+        value: { cursor: 'page-2', visitedCursors: [], lastExchangeAt: null, lastCycle: null }
+      })
+    );
+    tx.oncomplete();
+    await update;
+  });
+  it('rejects obsolete progress without resetting the quota', async () => {
+    const controller = new AbortController();
+    const authorization = await cycle(controller.signal);
+    transferGeneration++;
+    await expect(
+      storage.updateRosterSyncProgress(authorization, { lastCycle: 'complete' })
+    ).rejects.toMatchObject({ code: 'scope' });
+    controller.abort();
+    await expect(
+      storage.updateRosterSyncProgress(authorization, { lastCycle: 'complete' })
+    ).rejects.toMatchObject({ code: 'scope' });
+    storage.finishRosterSyncCycle(authorization);
+    await expect(
+      storage.updateRosterSyncProgress(authorization, { lastCycle: 'complete' })
+    ).rejects.toMatchObject({ code: 'scope' });
+    expect(writes.map(({ store }) => store)).toEqual(['syncCycles']);
+  });
+  async function cycle(signal = new AbortController().signal) {
+    const pending = storage.beginRosterSyncCycle(scope, Date.now(), signal);
     await vi.waitFor(() => expect(writes.length).toBe(1));
     tx.oncomplete();
     return pending;
@@ -1274,12 +1318,16 @@ describe('manual backup commit boundary', () => {
     expect(await receive({ ...remote(), roster: JSON.parse(body).roster }, authorization)).toBe(
       'unchanged'
     );
-    expect(writes[0].value).toMatchObject({
+    expect(writes.find(({ store }) => store === 'syncControl')?.value.lastExchangeAt).toBeTypeOf(
+      'number'
+    );
+    expect(writes.find(({ store }) => store === 'rosterSync')?.value).toMatchObject({
       pending: null,
       revision: operationId,
       queued: record.queued
     });
     expect(await receive(remote(), authorization)).toBe('conflict');
+    expect(writes.some(({ store }) => store === 'syncControl')).toBe(false);
     expect(writes[0].value).toMatchObject({
       pending: record.pending,
       rejection: 'operation_reused'
@@ -1329,7 +1377,11 @@ describe('manual backup commit boundary', () => {
     expect(await receive({ ...remote(), roster: JSON.parse(body).roster }, authorization)).toBe(
       'conflict'
     );
-    expect(writes[0].value).toMatchObject({ pending: null, revision: operationId, blocked: true });
+    expect(writes.find(({ store }) => store === 'rosterSync')?.value).toMatchObject({
+      pending: null,
+      revision: operationId,
+      blocked: true
+    });
   });
 
   it('does not publish an aborted reception and invalidates cache after a T09 confirmation', async () => {

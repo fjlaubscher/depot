@@ -2,11 +2,13 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { depot } from '@depot/core';
 
+import { useRosterSync } from '@/hooks/use-roster-sync';
 import ListsPanel from './lists-panel';
 import i18n from '@/i18n';
 import { TestWrapper } from '@/test/test-utils';
 import { createMockRoster, createMockRosterUnit } from '@/test/mock-data';
 
+vi.mock('@/hooks/use-roster-sync', { spy: true });
 vi.mock('./create-roster-sheet', () => ({
   default: () => null
 }));
@@ -145,4 +147,24 @@ describe('ListsPanel', () => {
     expect(screen.getByText('Impossible de charger les listes')).toBeInTheDocument();
     expect(screen.queryByText('Internal database details')).not.toBeInTheDocument();
   });
+});
+
+it('keeps conflict actions available during a cycle', async () => {
+  await i18n.changeLanguage('en');
+  const read = vi.mocked(useRosterSync);
+  mockUseRosters.conflicts = [{ id: 'deleted', document: {} }];
+  try {
+    read.mockReturnValue({
+      status: 'syncing',
+      remaining: 4,
+      nextAllowedAt: null,
+      retryAt: null,
+      lastExchangeAt: null
+    });
+    render(<ListsPanel />, { wrapper: TestWrapper });
+    expect(screen.getByTestId('roster-sync-status')).toHaveTextContent('Syncing lists');
+    expect(screen.getByRole('button', { name: /examine.*deleted/i })).toBeEnabled();
+  } finally {
+    read.mockRestore();
+  }
 });

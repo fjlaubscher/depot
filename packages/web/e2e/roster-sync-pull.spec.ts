@@ -376,3 +376,38 @@ test('preserves an edit made during GET and caches only the validator of that GE
     remote: { etag: '"received"', revision: changed.revision }
   });
 });
+
+test('resumes the unfinished page and its validators after reopening IndexedDB', async ({
+  page
+}) => {
+  const scope = await initialize(page);
+  const second = { ...document, roster: { ...document.roster, id: 's' } };
+  const cursors: (string | null)[] = [];
+  const reads: string[] = [];
+  let interrupted = true;
+  await page.route('**/api/sync/rosters**', (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/rosters')) {
+      const cursor = url.searchParams.get('cursor');
+      cursors.push(cursor);
+      return route.fulfill({
+        json:
+          cursor === null
+            ? { ids: [], nextCursor: 'second' }
+            : { ids: ['r', 's'], nextCursor: null, etags: { r: '"cached"' } }
+      });
+    }
+    const id = url.pathname.split('/').pop()!;
+    reads.push(id);
+    if (id === 's' && interrupted)
+      return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+    return route.fulfill({ json: id === 'r' ? document : second, headers: { ETag: '"cached"' } });
+  });
+  expect(await pull(page, scope)).toMatchObject({ applied: 1, stop: 'partial' });
+  interrupted = false;
+  await page.reload();
+  await page.clock.setFixedTime(Date.now() + 1200001);
+  expect(await pull(page, scope)).toMatchObject({ applied: 1, unchanged: 1, stop: 'complete' });
+  expect(cursors).toEqual([null, 'second', 'second']);
+  expect(reads).toEqual(['r', 's', 's']);
+});

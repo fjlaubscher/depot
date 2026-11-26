@@ -228,21 +228,5 @@
     "unitSaveFailed": "Save Failed",
     "unitSaveError": "Failed to save unit changes. Please try again."
   },
-  "copyName": "{{name}} (Copy)",
-  "backup": {
-    "save": "Back up to server",
-    "busy": "Backing up…",
-    "checking": "Checking the backup…",
-    "confirmed": "The version sent is backed up on the server.",
-    "rejected": "The backup was rejected. Your local roster is preserved. Check its contents before trying again.",
-    "conflict": "A backup already exists or has changed on another device. Your local roster is preserved.",
-    "uncertain": "The backup could not be confirmed. Try again to check its status.",
-    "connection_required": "Sign in to back up to the server.",
-    "offline": "Offline. Your roster is saved on this device. Nothing will be sent automatically.",
-    "limit": "The backup limit has been reached.",
-    "invalid": "Unable to back up: check the roster and local storage. Your local work and export remain available.",
-    "remaining": "Cycles remaining: {{count}}.",
-    "next": "Next attempt available: {{date}}.",
-    "settings": "Open settings"
-  }
+  "copyName": "{{name}} (Copy)"
 }

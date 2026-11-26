@@ -1,3 +1,4 @@
+import { RosterSyncStatus } from '@/components/shared/roster-sync-status';
 import { useEffect, useState } from 'react';
 import { usePersonalSession } from '@/contexts/personal/context';
 import type { depot } from '@depot/core';
@@ -181,6 +182,7 @@ const Settings = () => {
               {saving ? t('sync.saving') : t(`sync.${auth.status}`)}
             </p>
             <p className="text-sm text-subtle">{t('sync.local')}</p>
+            <RosterSyncStatus showAvailability />
             {auth.status === 'disabled' && !personal.scope?.accountId && (
               <p className="text-sm text-subtle">{t('sync.kept')}</p>
             )}

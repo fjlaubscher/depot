@@ -652,3 +652,25 @@ it('preservesOnlyAValidFinalTransferAcrossRepeatedPauseNotifications', async () 
   await rejected;
   expect(preserved).toBe(true);
 });
+
+it('warns when the final roster transfer is unconfirmed', async () => {
+  await start();
+  await receive();
+  local.scope = { accountId: identity.accountId, generation: 1 };
+  mocks.hasPendingCollectionTransfers.mockResolvedValue(false);
+  mocks.pushQueuedRosters.mockResolvedValue({
+    confirmed: 0,
+    remaining: 1,
+    blocked: 0,
+    stop: 'deadline'
+  });
+  mocks.changePersonalAccount.mockImplementation(async (_account, _provider, _signal, callback) => {
+    await callback({ scope: local.scope, transitionId: 't', signal: new AbortController().signal });
+  });
+  await auth.disconnect();
+  expect(auth.getAuthState()).toMatchObject({
+    enabled: false,
+    identity: null,
+    disconnectUnconfirmed: true
+  });
+});

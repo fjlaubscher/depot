@@ -10,9 +10,10 @@ import {
   runPersonalTask,
   getPersonalSession,
   isCurrentPersonalScope,
-  isDisconnectPermitValid
+  isDisconnectPermitValid,
+  notifySyncState
 } from '../personal-session';
-import { readRemoteRoster } from './roster-read';
+import { readRemoteRoster, RosterReadError } from './roster-read';
 import {
   SyncTransferError,
   type SyncAvailability,
@@ -33,6 +34,7 @@ export type RosterPushSummary = {
   stop:
     | 'complete'
     | 'partial'
+    | 'retry'
     | 'offline'
     | 'connection_required'
     | 'disabled'
@@ -78,15 +80,16 @@ async function send(
   record: RosterSyncRecord | null,
   body: string,
   cycle: SyncCycleAuthorization,
-  disconnect?: DisconnectPermit
+  disconnect?: DisconnectPermit,
+  signal = cycle.signal
 ): Promise<RosterTransferResult['status']> {
-  const signal = cycle.signal;
   const attempt = await offlineStorage.prepareRosterTransfer(
     id,
     body,
     cycle.scope,
     Date.now(),
-    cycle
+    cycle,
+    signal
   );
   try {
     if (record?.pending) {
@@ -113,7 +116,8 @@ async function send(
             ? { kind: 'confirmed', revision: attempt.operationId }
             : { kind: 'operation_reused' },
           signal,
-          disconnect
+          disconnect,
+          cycle
         );
         return matches ? 'confirmed' : 'rejected';
       }
@@ -134,7 +138,7 @@ async function send(
     return await abortable(
       withSyncSession(
         attempt,
-        (session) => writeResponse(id, attempt, session, disconnect),
+        (session) => writeResponse(id, attempt, session, cycle, disconnect),
         signal,
         disconnect
       ),
@@ -152,34 +156,60 @@ export async function clarifyRosterConflictInCycle(
   id: string,
   cycle: SyncCycleAuthorization
 ): Promise<'confirmed' | 'rejected' | 'uncertain' | 'anomaly' | 'unchanged'> {
+  const result = await clarifyRosterConflict(id, cycle, cycle.signal);
+  return result === 'connection_required' || result === 'unresolved' ? 'uncertain' : result;
+}
+
+async function clarifyRosterConflict(
+  id: string,
+  cycle: SyncCycleAuthorization,
+  signal: AbortSignal
+): Promise<
+  | 'confirmed'
+  | 'rejected'
+  | 'uncertain'
+  | 'anomaly'
+  | 'unchanged'
+  | 'connection_required'
+  | 'unresolved'
+> {
   const record = await offlineStorage.getRosterSync(id, cycle.scope);
   if (record?.rejection) return 'anomaly';
   if (!record?.blocked || !record.pending) return 'unchanged';
   try {
     const remote = await abortable(
-      withSyncSession(cycle, (session) => readRemoteRoster(session, id), cycle.signal),
-      cycle.signal
+      withSyncSession(cycle, (session) => readRemoteRoster(session, id), signal),
+      signal
     );
-    cycle.signal.throwIfAborted();
-    if (remote.status !== 'found') return 'uncertain';
-    await offlineStorage.receiveRemoteRoster(remote.document, remote.etag, cycle);
+    signal.throwIfAborted();
+    if (remote.status !== 'found') return 'unresolved';
+    await offlineStorage.receiveRemoteRoster(remote.document, remote.etag, cycle, signal);
     const current = await offlineStorage.getRosterSync(id, cycle.scope);
     if (current?.rejection) return 'anomaly';
     if (!current?.pending)
       return remote.document.revision === record.pending.operationId ? 'confirmed' : 'rejected';
     const request = parseRosterWriteRequest(JSON.parse(record.pending.body));
     if (remote.document.revision !== request.expectedRevision) return 'uncertain';
-    const attempt = await offlineStorage.prepareRosterConflictReplay(id, record.pending, cycle);
+    const attempt = await offlineStorage.prepareRosterConflictReplay(
+      id,
+      record.pending,
+      cycle,
+      signal
+    );
     const status = await abortable(
-      withSyncSession(attempt, (session) => writeResponse(id, attempt, session), cycle.signal),
-      cycle.signal
+      withSyncSession(attempt, (session) => writeResponse(id, attempt, session, cycle), signal),
+      signal
     );
     if ((await offlineStorage.getRosterSync(id, cycle.scope))?.rejection) return 'anomaly';
-    return status === 'confirmed' ? 'confirmed' : status === 'rejected' ? 'rejected' : 'uncertain';
+    return status === 'conflict' ? 'unresolved' : status;
   } catch (error) {
-    cycle.signal.throwIfAborted();
+    signal.throwIfAborted();
     if (error instanceof SyncTransferError) throw error;
-    return 'uncertain';
+    if (error instanceof Error && error.message === 'connection_required')
+      return 'connection_required';
+    return error instanceof RosterReadError && error.code !== 'unavailable'
+      ? 'unresolved'
+      : 'uncertain';
   }
 }
 
@@ -187,6 +217,7 @@ async function writeResponse(
   id: string,
   attempt: SyncTransferAttempt,
   session: import('@/auth/keycloak').PrivateSyncSession,
+  cycle: SyncCycleAuthorization,
   disconnect?: DisconnectPermit
 ): Promise<RosterTransferResult['status']> {
   const response = await session.putRoster(id, attempt.body);
@@ -231,7 +262,8 @@ async function writeResponse(
       attempt,
       { kind: 'confirmed', revision: attempt.operationId },
       session.signal,
-      disconnect
+      disconnect,
+      cycle
     );
     return 'confirmed';
   }
@@ -269,7 +301,7 @@ export async function transferRoster(
       if (!navigator.onLine) throw new SyncTransferError('disabled');
       const record = await offlineStorage.getRosterSync(id, expected);
       availability = await offlineStorage.getSyncAvailability(expected, Date.now());
-      if (record?.rejection) return { status: 'rejected', availability };
+      if (record?.rejection || record?.refused) return { status: 'rejected', availability };
       if (record?.blocked) throw new SyncTransferError('conflict');
       const body = await bodyFor(id, record);
       const cycle = await offlineStorage.beginRosterSyncCycle(expected, Date.now(), combined);
@@ -294,43 +326,153 @@ export async function transferRoster(
   }
 }
 
+async function inspectQueue(
+  scope: PersonalScope,
+  signal: AbortSignal,
+  disconnect?: DisconnectPermit
+) {
+  const queued = await offlineStorage.listQueuedRosterIds(scope, signal, disconnect);
+  const executable: string[] = [];
+  let blocked = 0;
+  for (const id of queued) {
+    signal.throwIfAborted();
+    const record = await offlineStorage.getRosterSync(id, scope, disconnect);
+    if (record?.blocked || record?.rejection || record?.refused) blocked++;
+    if (
+      record &&
+      !record.rejection &&
+      !record.refused &&
+      (record.pending || (!record.blocked && record.queued)) &&
+      (!record.blocked || !disconnect)
+    )
+      executable.push(id);
+  }
+  return { executable, remaining: queued.length, blocked };
+}
+
+export async function listExecutableRosterIds(
+  scope: PersonalScope,
+  signal: AbortSignal,
+  disconnect?: DisconnectPermit
+): Promise<string[]> {
+  return (await inspectQueue(scope, signal, disconnect)).executable;
+}
+
+export async function pushRostersInCycle(
+  cycle: SyncCycleAuthorization,
+  ids: string[],
+  signal: AbortSignal,
+  disconnect?: DisconnectPermit
+): Promise<RosterPushSummary> {
+  signal = AbortSignal.any([signal, cycle.signal]);
+  const { scope } = cycle;
+  const result: RosterPushSummary = {
+    confirmed: 0,
+    remaining: ids.length,
+    blocked: 0,
+    stop: 'complete'
+  };
+  let retry = false;
+  const stopped = () => result.stop === 'connection_required' || result.stop === 'offline';
+  async function clarify(id: string) {
+    if (!navigator.onLine) {
+      result.stop = 'offline';
+      return;
+    }
+    const status = await clarifyRosterConflict(id, cycle, signal);
+    if (status === 'confirmed') result.confirmed++;
+    else if (status === 'connection_required') result.stop = status;
+    else if (status === 'uncertain') retry = true;
+    else if (status === 'unresolved' || status === 'anomaly') result.stop = 'partial';
+  }
+  try {
+    for (const id of ids) {
+      signal.throwIfAborted();
+      if (!navigator.onLine) {
+        result.stop = 'offline';
+        break;
+      }
+      let record = await offlineStorage.getRosterSync(id, scope, disconnect);
+      signal.throwIfAborted();
+      try {
+        if (record?.blocked && !disconnect) {
+          await clarify(id);
+          if (stopped()) break;
+          continue;
+        }
+        const max = record?.pending ? 2 : 1;
+        for (let i = 0; i < max; i++) {
+          signal.throwIfAborted();
+          if (
+            !record ||
+            record.blocked ||
+            record.rejection ||
+            record.refused ||
+            (!record.pending && !record.queued)
+          )
+            break;
+          if (!navigator.onLine) {
+            result.stop = 'offline';
+            return result;
+          }
+          const body = await bodyFor(id, record);
+          signal.throwIfAborted();
+          const status = await send(id, record, body, cycle, disconnect, signal);
+          if (status === 'connection_required' || status === 'uncertain') {
+            result.stop =
+              status === 'connection_required' ? status : navigator.onLine ? 'retry' : 'offline';
+            return result;
+          }
+          if (status !== 'confirmed') {
+            result.stop = 'partial';
+            if (status === 'conflict' && !disconnect) await clarify(id);
+            break;
+          }
+          result.confirmed++;
+          record = await offlineStorage.getRosterSync(id, scope, disconnect);
+        }
+      } catch (error) {
+        if (
+          !(error instanceof SyncTransferError) ||
+          !['stale_base', 'conflict'].includes(error.code)
+        )
+          throw error;
+        result.stop = 'partial';
+      }
+      if (stopped()) break;
+    }
+    if (retry && !stopped()) result.stop = 'retry';
+    const { remaining, blocked } = await inspectQueue(scope, signal, disconnect);
+    result.remaining = remaining;
+    result.blocked = blocked;
+  } catch (error) {
+    if (!signal.aborted) throw error;
+    result.stop =
+      signal.reason?.name === 'TimeoutError' || disconnect?.signal.aborted
+        ? 'deadline'
+        : 'cancelled';
+  }
+  return result;
+}
+
 export async function pushQueuedRosters(
   expected: PersonalScope,
   signal: AbortSignal,
   disconnect?: DisconnectPermit
 ): Promise<RosterPushSummary> {
-  let confirmed = 0;
-  let stop: RosterPushSummary['stop'] = 'complete';
-  let lastCounts: { remaining: number; blocked: number } | undefined;
+  let counts: RosterPushSummary = { confirmed: 0, remaining: 0, blocked: 0, stop: 'complete' };
   try {
     if (disconnect) {
-      const waiting = await offlineStorage.listQueuedRosterIds(expected, signal, disconnect);
-      lastCounts = { remaining: waiting.length, blocked: 0 };
-      for (const id of waiting) {
-        const record = await offlineStorage.getRosterSync(id, expected, disconnect);
-        if (record?.blocked || record?.rejection) lastCounts.blocked++;
-      }
-      if (lastCounts.remaining === lastCounts.blocked)
-        return { confirmed, ...lastCounts, stop: lastCounts.remaining ? 'partial' : 'complete' };
+      const { executable, ...queued } = await inspectQueue(expected, signal, disconnect);
+      counts = { ...counts, ...queued };
+      if (!executable.length) return { ...counts, stop: queued.remaining ? 'partial' : 'complete' };
     }
     await withRosterSyncLock(expected, signal, disconnect, async (combined) => {
-      const ids = await offlineStorage.listQueuedRosterIds(expected, combined, disconnect);
-      const executable: string[] = [];
-      lastCounts = { remaining: ids.length, blocked: 0 };
-      for (const id of ids) {
-        const record = await offlineStorage.getRosterSync(id, expected, disconnect);
-        if (record?.blocked || record?.rejection) lastCounts.blocked++;
-        if (
-          record &&
-          !record.rejection &&
-          (record.pending || (!record.blocked && record.queued)) &&
-          (!record.blocked || !disconnect)
-        )
-          executable.push(id);
-      }
+      const { executable, ...queued } = await inspectQueue(expected, combined, disconnect);
+      counts = { ...counts, ...queued };
       if (!executable.length) return;
       if (!navigator.onLine) {
-        stop = 'offline';
+        counts.stop = 'offline';
         return;
       }
       const cycle = await offlineStorage.beginRosterSyncCycle(
@@ -340,64 +482,14 @@ export async function pushQueuedRosters(
         disconnect
       );
       try {
-        for (const id of executable) {
-          combined.throwIfAborted();
-          if (!navigator.onLine) {
-            stop = 'offline';
-            break;
-          }
-          let record = await offlineStorage.getRosterSync(id, expected, disconnect);
-          if (record?.blocked) {
-            await clarifyRosterConflictInCycle(id, cycle);
-            continue;
-          }
-          const max = record?.pending ? 2 : 1;
-          for (let i = 0; i < max; i++) {
-            combined.throwIfAborted();
-            if (
-              !record ||
-              record.blocked ||
-              record.rejection ||
-              (!record.pending && !record.queued)
-            )
-              break;
-            let status: RosterTransferResult['status'];
-            try {
-              const body = await bodyFor(id, record);
-              status = await send(id, record, body, cycle, disconnect);
-            } catch (error) {
-              if (
-                error instanceof SyncTransferError &&
-                ['stale_base', 'conflict'].includes(error.code)
-              ) {
-                stop = 'partial';
-                break;
-              }
-              throw error;
-            }
-            if (status === 'confirmed') confirmed++;
-            else if (status === 'connection_required') {
-              stop = status;
-              return;
-            } else if (status === 'uncertain') {
-              stop = navigator.onLine ? 'partial' : 'offline';
-              return;
-            } else {
-              const refused = await offlineStorage.getRosterSync(id, expected, disconnect);
-              if (refused?.blocked || refused?.rejection) lastCounts!.blocked++;
-              break;
-            }
-            record = await offlineStorage.getRosterSync(id, expected, disconnect);
-            if (!record?.pending && !record?.queued) lastCounts!.remaining--;
-          }
-        }
+        counts = await pushRostersInCycle(cycle, executable, combined, disconnect);
       } finally {
         offlineStorage.finishRosterSyncCycle(cycle);
       }
     });
   } catch (error) {
     if (error instanceof SyncTransferError) {
-      stop =
+      counts.stop =
         error.code === 'limit'
           ? 'limit'
           : error.code === 'disabled'
@@ -409,34 +501,20 @@ export async function pushQueuedRosters(
       (error instanceof DOMException && error.name === 'TimeoutError') ||
       disconnect?.signal.aborted
     )
-      stop = 'deadline';
-    else if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError'))
-      stop = 'cancelled';
+      counts.stop = 'deadline';
+    else if (
+      signal.aborted ||
+      (error instanceof DOMException && error.name === 'AbortError') ||
+      (!disconnect &&
+        (getPersonalSession().status !== 'ready' || !isCurrentPersonalScope(expected))) ||
+      (disconnect && !isDisconnectPermitValid(disconnect, expected))
+    )
+      counts.stop = 'cancelled';
     else throw error;
+  } finally {
+    notifySyncState();
   }
-  if (
-    (signal.aborted ||
-      (disconnect
-        ? !isDisconnectPermitValid(disconnect, expected)
-        : getPersonalSession().status !== 'ready' || !isCurrentPersonalScope(expected))) &&
-    lastCounts
-  )
-    return {
-      confirmed,
-      ...lastCounts,
-      stop: stop === 'complete' && lastCounts.remaining ? 'partial' : stop
-    };
-  const summarySignal = signal.aborted ? new AbortController().signal : signal;
-  const ids = await offlineStorage.listQueuedRosterIds(expected, summarySignal, disconnect);
-  let blocked = 0;
-  for (const id of ids) {
-    const record = await offlineStorage.getRosterSync(id, expected, disconnect);
-    if (record?.blocked || record?.rejection) blocked++;
-  }
-  return {
-    confirmed,
-    remaining: ids.length,
-    blocked,
-    stop: stop === 'complete' && ids.length ? 'partial' : stop
-  };
+  if (counts.stop === 'retry' || (counts.stop === 'complete' && counts.remaining))
+    counts.stop = 'partial';
+  return counts;
 }

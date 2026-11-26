@@ -17,6 +17,7 @@ import {
   type DisconnectPermit,
   type SyncTransferRecord,
   type RosterSyncRecord,
+  type RosterSyncProgress,
   type RosterConflictSnapshot,
   type RosterConflictChoice,
   type RosterConflictResolution,
@@ -74,6 +75,17 @@ export type PersonalScope = Readonly<{ accountId: string | null; generation: num
 export type PersonalState = PersonalScope & { transitionId: string | null };
 const rosterCycles = new WeakMap<SyncCycleAuthorization, { disconnect?: DisconnectPermit }>();
 const initialPersonalState: PersonalState = { accountId: null, generation: 0, transitionId: null };
+const rosterProgressKey = (scope: PersonalScope) => [
+  'roster-progress',
+  scope.accountId!,
+  scope.generation
+];
+const initialRosterProgress: RosterSyncProgress = {
+  cursor: null,
+  visitedCursors: [],
+  lastExchangeAt: null,
+  lastCycle: null
+};
 export const samePersonalScope = (a: PersonalScope, b: PersonalScope) =>
   a.accountId === b.accountId && a.generation === b.generation;
 
@@ -364,6 +376,8 @@ class OfflineStorage {
           if (state.accountId !== accountId || !!read.result?.syncEnabled !== (accountId !== null))
             this.bumpTransferGeneration(tx);
           if (state.accountId && state.accountId !== accountId)
+            tx.objectStore(STORES.SYNC_CONTROL).delete(rosterProgressKey(state));
+          if (state.accountId && state.accountId !== accountId)
             tx.objectStore(STORES.ROSTER_SYNC).delete(
               IDBKeyRange.bound(
                 [state.accountId, state.generation, ''],
@@ -541,7 +555,8 @@ class OfflineStorage {
   async receiveRemoteRoster(
     document: RosterRemoteState,
     etag: string | null,
-    cycle: SyncCycleAuthorization
+    cycle: SyncCycleAuthorization,
+    signal = cycle.signal
   ): Promise<RosterReceptionResult> {
     const validated = parseRosterRemoteState(document);
     if (etag !== null) parseSyncEtag(etag);
@@ -578,6 +593,7 @@ class OfflineStorage {
             if (JSON.stringify(sent) === JSON.stringify(validated)) {
               current.revision = validated.revision;
               current.pending = null;
+              await this.patchRosterProgress(tx, cycle, generation, { lastExchangeAt: Date.now() });
               // An earlier blocking anomaly still requires explicit resolution.
               decision = current.blocked || current.rejection ? 'conflict' : 'unchanged';
             } else {
@@ -624,7 +640,7 @@ class OfflineStorage {
         store.put(current, key);
         return decision;
       },
-      cycle.signal,
+      signal,
       [STORES.ROSTERS]
     ).then((result) => {
       notifySyncState();
@@ -734,7 +750,8 @@ class OfflineStorage {
         done({ kind: 'resolved', copyId, queued: choice.kind !== 'server' });
       }
     );
-    if (result.kind === 'resolved') notifySyncState();
+    if (result.kind === 'resolved')
+      notifySyncState(result.queued ? 'local-work' : 'refresh', snapshot.scope);
     return result;
   }
 
@@ -845,7 +862,8 @@ class OfflineStorage {
   async getSyncAvailability(
     expected: PersonalScope,
     nowMs: number,
-    disconnect?: DisconnectPermit
+    disconnect?: DisconnectPermit,
+    requireEnabled = true
   ): Promise<SyncAvailability> {
     return this.syncTransaction(
       expected,
@@ -857,8 +875,52 @@ class OfflineStorage {
         ),
       disconnect?.signal,
       [],
+      disconnect,
+      requireEnabled
+    );
+  }
+
+  async getRosterSyncProgress(scope: PersonalScope): Promise<RosterSyncProgress> {
+    return this.syncTransaction(
+      scope,
+      async (tx) =>
+        (await req(tx.objectStore(STORES.SYNC_CONTROL).get(rosterProgressKey(scope)))) ?? {
+          ...initialRosterProgress,
+          visitedCursors: []
+        },
+      undefined,
+      [],
+      undefined,
+      false
+    );
+  }
+
+  async updateRosterSyncProgress(
+    cycle: SyncCycleAuthorization,
+    patch: Partial<RosterSyncProgress>
+  ): Promise<void> {
+    const disconnect = this.checkRosterSyncCycle(cycle, cycle.scope);
+    await this.syncTransaction(
+      cycle.scope,
+      (tx, generation) => this.patchRosterProgress(tx, cycle, generation, patch),
+      cycle.signal,
+      [],
       disconnect
     );
+    notifySyncState();
+  }
+
+  private async patchRosterProgress(
+    tx: IDBTransaction,
+    cycle: SyncCycleAuthorization,
+    generation: number,
+    patch: Partial<RosterSyncProgress>
+  ): Promise<void> {
+    const store = tx.objectStore(STORES.SYNC_CONTROL);
+    const key = rosterProgressKey(cycle.scope);
+    const current = await req(store.get(key));
+    this.checkRosterSyncCycle(cycle, cycle.scope, generation);
+    store.put({ ...initialRosterProgress, ...current, ...patch }, key);
   }
 
   checkRosterSyncCycle(
@@ -952,8 +1014,9 @@ class OfflineStorage {
       [],
       disconnect
     );
+    if (!signal.aborted) rosterCycles.set(cycle, { disconnect });
+    notifySyncState();
     signal.throwIfAborted();
-    rosterCycles.set(cycle, { disconnect });
     return cycle;
   }
 
@@ -966,7 +1029,8 @@ class OfflineStorage {
     body: string,
     expected: PersonalScope,
     nowMs: number,
-    authorization?: SyncCycleAuthorization
+    authorization?: SyncCycleAuthorization,
+    signal = authorization?.signal
   ): Promise<SyncTransferAttempt> {
     const disconnect = authorization
       ? this.checkRosterSyncCycle(authorization, expected)
@@ -1040,7 +1104,7 @@ class OfflineStorage {
           body: bytes
         };
       },
-      authorization?.signal,
+      signal,
       [STORES.ROSTERS],
       disconnect
     ).then((attempt) => {
@@ -1052,7 +1116,8 @@ class OfflineStorage {
   async prepareRosterConflictReplay(
     id: string,
     pending: NonNullable<RosterSyncRecord['pending']>,
-    cycle: SyncCycleAuthorization
+    cycle: SyncCycleAuthorization,
+    signal = cycle.signal
   ): Promise<SyncTransferAttempt> {
     if (this.checkRosterSyncCycle(cycle, cycle.scope)) throw new SyncTransferError('scope');
     return this.syncTransaction(
@@ -1081,7 +1146,7 @@ class OfflineStorage {
           throw new SyncTransferError('stale_base');
         return { scope: cycle.scope, transferGeneration: generation, id, ...pending };
       },
-      cycle.signal
+      signal
     );
   }
 
@@ -1089,7 +1154,8 @@ class OfflineStorage {
     attempt: SyncTransferAttempt,
     result: RosterTransferSettlement,
     signal: AbortSignal,
-    disconnect?: DisconnectPermit
+    disconnect?: DisconnectPermit,
+    cycle?: SyncCycleAuthorization
   ): Promise<void> {
     signal.throwIfAborted();
     return this.syncTransaction(
@@ -1122,6 +1188,10 @@ class OfflineStorage {
         if (result.kind === 'confirmed' && current.remote?.revision !== result.revision)
           delete current.remote;
         if (result.kind === 'confirmed') {
+          if (cycle) {
+            this.checkRosterSyncCycle(cycle, attempt.scope, generation);
+            await this.patchRosterProgress(tx, cycle, generation, { lastExchangeAt: Date.now() });
+          }
           if ('roster' in request) delete current.deletion;
           else current.deletion = { revision: result.revision, updatedAt: request.updatedAt };
         }
@@ -1137,7 +1207,8 @@ class OfflineStorage {
                 : 'roster' in request
                   ? { kind: 'upsert', roster: request.roster }
                   : { kind: 'delete', updatedAt: request.updatedAt }),
-            blocked: !!current.conflict || current.blocked
+            blocked: !!current.conflict || current.blocked,
+            ...(result.kind === 'rejected' && !current.queued ? { refused: true } : {})
           },
           key
         );
@@ -1579,9 +1650,10 @@ class OfflineStorage {
           delete current.deletion;
         }
         write(rosters);
+        delete current.refused;
         if (state.accountId) store.put({ ...current, queued: change }, key);
       })().catch(() => tx.abort());
-    }).then(() => notifySyncState());
+    }).then(() => notifySyncState(expected.accountId ? 'local-work' : 'refresh', expected));
   }
 
   async getRosterEditorSnapshot(

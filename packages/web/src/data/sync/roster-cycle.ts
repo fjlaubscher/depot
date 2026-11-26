@@ -7,6 +7,8 @@ import {
 } from '../personal-session';
 import { SyncTransferError, type DisconnectPermit } from './types';
 
+export const ROSTER_SYNC_LOCK = 'depot-sync-manual';
+
 // Network promises may ignore abort; observe them without retaining the transfer lock.
 export function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -41,13 +43,10 @@ export async function withRosterSyncLock<T>(
       timeout.abort();
   });
   try {
-    return await abortable(
-      navigator.locks.request('depot-sync-manual', { signal: combined }, async () => {
-        combined.throwIfAborted();
-        return abortable(work(combined), combined);
-      }),
-      combined
-    );
+    return await navigator.locks.request(ROSTER_SYNC_LOCK, { signal: combined }, async () => {
+      combined.throwIfAborted();
+      return abortable(work(combined), combined);
+    });
   } finally {
     timeout.abort();
     clearTimeout(timer);

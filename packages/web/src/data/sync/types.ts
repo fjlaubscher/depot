@@ -13,12 +13,19 @@ export type RosterSyncRecord = SyncTransferRecord & {
   conflict?: RosterRemoteState;
   queued: RosterSyncChange | null;
   rejection: 'operation_reused' | null;
+  refused?: true;
 };
 export type RosterTransferSettlement = SyncTransferSettlement | { kind: 'operation_reused' };
 export type SyncAvailability = {
   transferGeneration: number;
   remaining: number;
   nextAllowedAt: number;
+};
+export type RosterSyncProgress = {
+  cursor: string | null;
+  visitedCursors: string[];
+  lastExchangeAt: number | null;
+  lastCycle: 'active' | 'incomplete' | 'error' | 'complete' | null;
 };
 export type SyncTransferAttempt = {
   scope: PersonalScope;

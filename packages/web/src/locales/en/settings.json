@@ -54,13 +54,13 @@
   },
   "sync": {
     "disconnectUnconfirmed": "Signed out. Some changes could not be confirmed on the server.",
-    "title": "Account connection",
+    "title": "Synchronization",
     "local": "Your data stays on this device. Local use remains available.",
     "unconfigured": "Account connection is not configured.",
     "disabled": "Account connection is disabled.",
     "connecting": "Connecting…",
     "google": "Confirm sign-in with Google if a confirmation is shown.",
-    "connected": "Connected. Back up a roster from its page.",
+    "connected": "Connected.",
     "required": "Connection required.",
     "error": "Connection failed. You can try again.",
     "connect": "Connect",
@@ -78,5 +78,27 @@
     "retry": "Retry",
     "kept": "Your data stays on this device.",
     "loadError": "Local data could not be opened. Close other Muster tabs, then retry."
+  },
+  "rosterSync": {
+    "status": {
+      "loading": "Loading sync status…",
+      "disabled": "Synchronization disabled",
+      "connection_required": "Connection required",
+      "offline": "Offline",
+      "waiting": "Waiting to sync",
+      "syncing": "Syncing lists",
+      "error": "Unable to sync lists",
+      "conflict": "Conflicts to resolve",
+      "synced": "Synced",
+      "idle": "Ready to sync"
+    },
+    "remaining_zero": "No cycles remaining in this browser",
+    "remaining_one": "{{count}} cycle remaining in this browser",
+    "remaining_other": "{{count}} cycles remaining in this browser",
+    "next": "Next cycle available {{date}}",
+    "availableNow": "A cycle is available now",
+    "retry": "Retry scheduled for {{date}}",
+    "lastExchange": "Last confirmed exchange {{date}}",
+    "noExchange": "No successful exchanges yet"
   }
 }

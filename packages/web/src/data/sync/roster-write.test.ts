@@ -21,6 +21,7 @@ vi.mock('../personal-session', () => ({
   runPersonalTask: async (_: unknown, work: () => Promise<unknown>) => work(),
   subscribePersonalSession: () => () => {},
   getPersonalSession: () => ({ status: 'ready' }),
+  notifySyncState: () => {},
   isCurrentPersonalScope: () => true
 }));
 import { SyncTransferError } from './types';
@@ -270,7 +271,8 @@ it('clarifiesLostResponseBeforeReplay', async () => {
     expect.objectContaining({ body }),
     { kind: 'confirmed', revision: operationId },
     expect.any(AbortSignal),
-    undefined
+    undefined,
+    expect.anything()
   );
 });
 it('blocksUnknownSuccessorRevision', async () => {
@@ -464,4 +466,48 @@ it.each(['missing', 'error'])('keeps blocked pending on %s reads', async (kind) 
   expect(await clarifyRosterConflictInCycle('r', cycle)).toBe('uncertain');
   expect(mocks.receiveRemoteRoster).not.toHaveBeenCalled();
   expect(mocks.put).not.toHaveBeenCalled();
+});
+
+it('clarifies a newly blocked write even when the account cannot pull', async () => {
+  const queued = { kind: 'upsert', roster };
+  const fresh = { revision: null, pending: null, blocked: false, queued };
+  const blocked = { ...fresh, pending: { operationId, body }, blocked: true };
+  mocks.getRosterSync.mockResolvedValue(fresh);
+  mocks.put.mockResolvedValue(Response.json({ error: 'revision_conflict' }, { status: 412 }));
+  const remote = {
+    schemaVersion: 1,
+    kind: 'roster',
+    edition: 'wh40k11ed',
+    revision: '22345678-1234-4123-8123-123456789abc',
+    roster
+  };
+  mocks.get.mockResolvedValue(Response.json(remote));
+  mocks.settleRosterTransfer.mockImplementation(async () => {
+    mocks.getRosterSync.mockResolvedValue(blocked);
+  });
+  mocks.receiveRemoteRoster.mockImplementation(async () => {
+    mocks.getRosterSync.mockResolvedValue({ ...blocked, pending: null, conflict: remote });
+  });
+  await pushQueuedRosters(scope, signal());
+  expect(mocks.get).toHaveBeenCalledWith('r');
+  expect(mocks.receiveRemoteRoster).toHaveBeenCalledOnce();
+});
+
+it('reports a transient clarification failure after sending unrelated lists', async () => {
+  const ready = {
+    revision: null,
+    pending: null,
+    blocked: false,
+    queued: { kind: 'upsert', roster }
+  };
+  mocks.getRosterSync.mockImplementation(async (id) =>
+    id === 'blocked' ? { ...ready, blocked: true, pending: { operationId, body } } : ready
+  );
+  mocks.get.mockResolvedValue(Response.json({ error: 'unavailable' }, { status: 503 }));
+  const cycle = await mocks.beginRosterSyncCycle(scope, Date.now(), signal());
+  const { pushRostersInCycle } = await import('./roster-write');
+  expect(await pushRostersInCycle(cycle, ['blocked', 'r'], signal())).toMatchObject({
+    confirmed: 1,
+    stop: 'retry'
+  });
 });

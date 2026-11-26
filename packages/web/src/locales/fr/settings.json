@@ -54,13 +54,13 @@
   },
   "sync": {
     "disconnectUnconfirmed": "Déconnexion terminée. Certaines modifications n’ont pas pu être confirmées sur le serveur.",
-    "title": "Connexion au compte",
+    "title": "Synchronisation",
     "local": "Vos données restent sur cet appareil. L’usage local reste disponible.",
     "unconfigured": "La connexion au compte n’est pas configurée.",
     "disabled": "La connexion au compte est désactivée.",
     "connecting": "Connexion en cours…",
     "google": "Confirmez la connexion avec Google si une confirmation vous est proposée.",
-    "connected": "Connecté. Sauvegardez une liste depuis sa page.",
+    "connected": "Connecté.",
     "required": "Connexion nécessaire.",
     "error": "La connexion a échoué. Vous pouvez réessayer.",
     "connect": "Se connecter",
@@ -78,5 +78,27 @@
     "retry": "Réessayer",
     "kept": "Les données restent sur cet appareil.",
     "loadError": "Impossible d’ouvrir les données locales. Fermez les autres onglets Muster, puis réessayez."
+  },
+  "rosterSync": {
+    "status": {
+      "loading": "Chargement de l’état de synchronisation…",
+      "disabled": "Synchronisation désactivée",
+      "connection_required": "Connexion nécessaire",
+      "offline": "Hors ligne",
+      "waiting": "En attente",
+      "syncing": "Synchronisation en cours",
+      "error": "Échec de la synchronisation des listes",
+      "conflict": "Conflits à résoudre",
+      "synced": "Synchronisé",
+      "idle": "Prêt à synchroniser"
+    },
+    "remaining_zero": "Aucun créneau restant dans ce navigateur",
+    "remaining_one": "{{count}} créneau restant dans ce navigateur",
+    "remaining_other": "{{count}} créneaux restants dans ce navigateur",
+    "next": "Prochain créneau le {{date}}",
+    "availableNow": "Un créneau est disponible maintenant",
+    "retry": "Reprise prévue le {{date}}",
+    "lastExchange": "Dernier échange confirmé le {{date}}",
+    "noExchange": "Aucun échange réussi"
   }
 }

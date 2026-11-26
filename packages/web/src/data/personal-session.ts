@@ -17,16 +17,21 @@ type Snapshot = Readonly<{
 }>;
 let snapshot: Snapshot = { status: 'loading', scope: null, error: null };
 const listeners = new Set<() => void>();
-const syncListeners = new Set<() => void>();
-export const subscribeSyncState = (listener: () => void) => {
+type SyncReason = 'local-work' | 'refresh';
+const syncListeners = new Set<(reason: SyncReason) => void>();
+export const subscribeSyncState = (listener: (reason: SyncReason) => void) => {
   syncListeners.add(listener);
   return () => {
     syncListeners.delete(listener);
   };
 };
-export function notifySyncState() {
-  syncListeners.forEach((listener) => listener());
-  channel?.postMessage('sync');
+function publishSync(reason: SyncReason, scope: PersonalScope | null) {
+  const current = scope && snapshot.scope && samePersonalScope(scope, snapshot.scope);
+  syncListeners.forEach((listener) => listener(current ? reason : 'refresh'));
+}
+export function notifySyncState(reason: SyncReason = 'refresh', scope = snapshot.scope) {
+  publishSync(reason, scope);
+  channel?.postMessage(reason === 'local-work' ? { reason, scope } : 'sync');
 }
 const tasks = new Set<Promise<unknown>>();
 const editors = new Set<() => Promise<void>>();
@@ -101,7 +106,8 @@ function pause() {
 async function reconcile() {
   reconciliation ??= (async () => {
     try {
-      publish({ ...snapshot, status: snapshot.scope ? 'pausing' : 'loading' });
+      if (snapshot.status !== 'ready' || !releaseShared)
+        publish({ ...snapshot, status: snapshot.scope ? 'pausing' : 'loading' });
       if (pausing) await pausing.catch(() => {});
       for (;;) {
         const state = await offlineStorage.getPersonalState();
@@ -153,7 +159,8 @@ export function initializePersonalSession(): Promise<void> {
       listening = true;
       channel = new BroadcastChannel('depot-personal');
       channel.addEventListener('message', (event) => {
-        if (event.data === 'sync') syncListeners.forEach((listener) => listener());
+        if (event.data === 'sync') publishSync('refresh', null);
+        if (event.data?.reason === 'local-work') publishSync('local-work', event.data.scope);
         if (event.data === 'pause') void pause().catch(() => {});
         if (event.data === 'resume') void reconcile().catch(() => {});
       });

@@ -1,3 +1,4 @@
+import { useRosterSync } from '@/hooks/use-roster-sync';
 import * as personal from '@/contexts/personal/context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
@@ -20,6 +21,7 @@ vi.mock('@/auth', async (original) => ({
   authProvider: 'google'
 }));
 vi.mock('@/auth/google', { spy: true });
+vi.mock('@/hooks/use-roster-sync', { spy: true });
 
 vi.mock('@/contexts/factions/context', { spy: true });
 vi.mock('@/contexts/settings/context', { spy: true });
@@ -336,11 +338,7 @@ describe('Settings authentication', () => {
           expect(screen.getByRole('button', { name: label })).toBeDisabled();
         if (status === 'connected') {
           expect(
-            screen.getByText(
-              language === 'fr'
-                ? 'Connecté. Sauvegardez une liste depuis sa page.'
-                : 'Connected. Back up a roster from its page.'
-            )
+            screen.getByText(language === 'fr' ? 'Connecté.' : 'Connected.')
           ).toBeInTheDocument();
           for (const [name, command] of [
             [language === 'fr' ? 'Désactiver' : 'Disable', 'disable'],
@@ -393,4 +391,39 @@ it('offers detach retry while disabled with a durable owner and disables control
   expect(screen.getByRole('button', { name: 'Disconnect' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Connect' })).toBeDisabled();
   vi.restoreAllMocks();
+});
+
+it('shows local cycle availability and last exchange', async () => {
+  await i18n.changeLanguage('en');
+  const snapshot = {
+    status: 'loading',
+    remaining: null,
+    nextAllowedAt: null,
+    retryAt: null,
+    lastExchangeAt: null
+  } as const;
+  const read = vi.mocked(useRosterSync);
+  try {
+    read.mockReturnValue(snapshot);
+    const view = render(<Settings />, { wrapper: TestWrapper });
+    expect(screen.getByTestId('roster-sync-status')).toHaveTextContent('Loading sync status');
+    expect(screen.getByTestId('roster-sync-status')).not.toHaveTextContent('cycles remaining');
+    const future = Date.now() + 600000;
+    read.mockReturnValue({
+      status: 'waiting',
+      remaining: 3,
+      nextAllowedAt: future,
+      retryAt: future + 600000,
+      lastExchangeAt: future - 1200000
+    });
+    view.rerender(<Settings />);
+    const status = screen.getByTestId('roster-sync-status');
+    expect(status).toHaveAttribute('role', 'status');
+    expect(status).toHaveTextContent('3 cycles remaining in this browser');
+    expect(status).toHaveTextContent('Next cycle available');
+    expect(status).toHaveTextContent('Retry scheduled');
+    expect(status).toHaveTextContent('Last confirmed exchange');
+  } finally {
+    read.mockRestore();
+  }
 });

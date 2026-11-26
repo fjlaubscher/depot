@@ -258,3 +258,14 @@ it('expiresFinalPushAfter5000msEvenWhenNetworkIgnoresAbort', async () => {
   expect(session.isDisconnectPermitValid(permit!, permit!.scope)).toBe(false);
   expect(storage.finishPersonalTransition).toHaveBeenCalledOnce();
 });
+
+it('distinguishes committed local work from refreshes', async () => {
+  await session.initializePersonalSession();
+  const listener = vi.fn();
+  const unsubscribe = session.subscribeSyncState(listener);
+  session.notifySyncState();
+  session.notifySyncState('local-work');
+  unsubscribe();
+  session.notifySyncState();
+  expect(listener.mock.calls).toEqual([['refresh'], ['local-work']]);
+});

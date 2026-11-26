@@ -1,3 +1,4 @@
+import { RosterSyncStatus } from '@/components/shared/roster-sync-status';
 import { usePersonalSession } from '@/contexts/personal/context';
 import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import React, { useRef, useState, type ReactNode } from 'react';
@@ -162,6 +163,7 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
 
   const body = (
     <div className="flex flex-col gap-4">
+      <RosterSyncStatus />
       {conflicts.length > 0 ? (
         <Alert
           variant="warning"
