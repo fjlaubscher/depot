@@ -1,5 +1,9 @@
-import type { CollectionBackupDocument, CollectionListPage } from '@depot/core';
-import { parseCollectionBackupDocument, parseCollectionListPage } from '@depot/core/utils/sync';
+import type { CollectionRemoteState, CollectionListPage } from '@depot/core';
+import {
+  parseCollectionRemoteState,
+  parseCollectionListPage,
+  parseSyncEtag
+} from '@depot/core/utils/sync';
 import type { PrivateSyncSession } from '@/auth/keycloak';
 
 export class CollectionReadError extends Error {
@@ -85,7 +89,9 @@ export async function readCollectionPage(
 export async function readRemoteCollection(
   session: PrivateSyncSession,
   id: string
-): Promise<{ status: 'found'; document: CollectionBackupDocument } | { status: 'missing' }> {
+): Promise<
+  { status: 'found'; document: CollectionRemoteState; etag?: string } | { status: 'missing' }
+> {
   const response = await session.getCollection(id);
   const value = await read(response, session);
   if (response.status === 404) return { status: 'missing' };
@@ -101,9 +107,10 @@ export async function readRemoteCollection(
     if (value.edition !== 'wh40k11ed') throw new CollectionReadError('incompatible_edition');
   }
   try {
-    const document = parseCollectionBackupDocument(value);
-    if (document.collection.id !== id) throw Error();
-    return { status: 'found', document };
+    const document = parseCollectionRemoteState(value);
+    if (('collection' in document ? document.collection.id : document.id) !== id) throw Error();
+    const etag = response.headers.get('ETag');
+    return { status: 'found', document, ...(etag === null ? {} : { etag: parseSyncEtag(etag) }) };
   } catch {
     throw new CollectionReadError('invalid_response');
   }

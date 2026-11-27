@@ -1,8 +1,12 @@
 import { usePersonalSession } from '@/contexts/personal/context';
-import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
-import { useCallback } from 'react';
+import {
+  runPersonalTask,
+  isCurrentPersonalScope,
+  subscribeSyncState
+} from '@/data/personal-session';
+import { useCallback, useEffect } from 'react';
 import type { depot } from '@depot/core';
-import { offlineStorage } from '@/data/offline-storage';
+import { offlineStorage, samePersonalScope } from '@/data/offline-storage';
 import { calculateCollectionPoints } from '@depot/core/utils/collection';
 import { useFactionsContext } from '@/contexts/factions/context';
 import { hydrateCollection } from '@/utils/refresh-user-data';
@@ -11,15 +15,31 @@ import useAsync from './use-async';
 export const useCollection = (collectionId?: string) => {
   const { scope } = usePersonalSession();
   const { getDatasheet, getFactionManifest } = useFactionsContext();
-  const { data, setData, loading, error } = useAsync(
+  const { data, loading, error, refreshSilently } = useAsync(
     () =>
       runPersonalTask(scope!, async () => {
         const stored = collectionId ? await offlineStorage.getCollection(collectionId) : null;
-        return stored ? hydrateCollection(stored, { getDatasheet, getFactionManifest }) : null;
+        const collection = stored
+          ? await hydrateCollection(stored, { getDatasheet, getFactionManifest })
+          : null;
+        return { collection, stored, scope: scope!, collectionId };
       }),
     [collectionId, getDatasheet, getFactionManifest, scope]
   );
 
+  useEffect(
+    () =>
+      subscribeSyncState((reason) => {
+        if (reason === 'collection-refresh' && scope && isCurrentPersonalScope(scope))
+          void refreshSilently();
+      }),
+    [refreshSilently, scope]
+  );
+
+  const current =
+    data && scope && samePersonalScope(data.scope, scope) && data.collectionId === collectionId
+      ? data
+      : null;
   const save = useCallback(
     (updated: depot.Collection) =>
       runPersonalTask(scope!, async () => {
@@ -28,13 +48,14 @@ export const useCollection = (collectionId?: string) => {
           dataVersion: updated.dataVersion ?? null,
           points: { current: calculateCollectionPoints(updated) }
         };
-        await offlineStorage.saveCollection(withPoints, scope!);
-        if (isCurrentPersonalScope(scope!)) setData(withPoints);
+        if (!current?.stored || updated.id !== current.stored.id)
+          throw new Error('Obsolete collection editor');
+        await offlineStorage.saveCollection(withPoints, scope!, current.stored);
       }),
-    [setData, scope]
+    [current, scope]
   );
 
-  return { collection: data ?? null, loading, error, save };
+  return { collection: current?.collection ?? null, loading, error, save };
 };
 
 export default useCollection;

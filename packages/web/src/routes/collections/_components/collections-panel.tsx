@@ -1,17 +1,24 @@
 import { usePersonalSession } from '@/contexts/personal/context';
-import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
-import React, { useMemo, useState, type ReactNode } from 'react';
+import {
+  runPersonalTask,
+  isCurrentPersonalScope,
+  subscribeSyncState
+} from '@/data/personal-session';
+import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import type { depot } from '@depot/core';
 
+import { RosterSyncStatus } from '@/components/shared/roster-sync-status';
+import useAsync from '@/hooks/use-async';
+import { CollectionConflictSheet } from './collection-conflict-sheet';
 import { useCollections } from '@/hooks/use-collections';
 import { useFactionsContext } from '@/contexts/factions/context';
 import { useToast } from '@/contexts/toast/context';
 import { Alert, Button, Loader, ErrorState } from '@/components/ui';
 import LibraryCard from '@/components/shared/library-card';
 import { RosterEmptyState } from '@/components/shared/roster';
-import { offlineStorage } from '@/data/offline-storage';
+import { offlineStorage, samePersonalScope, type PersonalScope } from '@/data/offline-storage';
 import { calculateCollectionPoints } from '@depot/core/utils/collection';
 import { getCollectionsSnapshotCopy, getReadyPercent } from '@/utils/collection';
 import {
@@ -38,6 +45,41 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
   );
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [selected, setSelected] = useState<{ id: string; scope: PersonalScope } | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const { data: conflictData, refreshSilently: refreshConflicts } = useAsync(
+    async () => ({
+      scope,
+      entries: scope?.accountId
+        ? await runPersonalTask(scope, () => offlineStorage.getCollectionConflicts(scope))
+        : []
+    }),
+    [scope]
+  );
+  useEffect(
+    () =>
+      subscribeSyncState(() => {
+        if (scope?.accountId && isCurrentPersonalScope(scope)) void refreshConflicts();
+      }),
+    [refreshConflicts, scope]
+  );
+
+  const conflicts =
+    scope && conflictData?.scope && samePersonalScope(scope, conflictData.scope)
+      ? conflictData.entries
+      : [];
+  const selectedId =
+    scope && selected && samePersonalScope(scope, selected.scope) ? selected.id : null;
+  const closeConflict = () => {
+    setSelected(null);
+    requestAnimationFrame(() => {
+      if (trigger.current?.isConnected) trigger.current.focus();
+      else
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="import-collection-button"]')
+          ?.focus();
+    });
+  };
 
   const handleDelete = async (collectionId: string) => {
     try {
@@ -144,6 +186,33 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
 
   const body = (
     <div className="flex flex-col gap-4">
+      <RosterSyncStatus />
+      {conflicts.length > 0 && (
+        <Alert
+          variant="warning"
+          title={t('pages.conflictsTitle', { ns: 'rosters' })}
+          data-testid="collection-conflicts-notice"
+        >
+          <div className="flex flex-col gap-2">
+            <p className="text-sm">{t('conflicts.message')}</p>
+            {conflicts.map(({ id, local, record }) => (
+              <Button
+                key={id}
+                variant="secondary"
+                className="h-auto min-h-11 whitespace-normal break-words py-2"
+                onClick={(event) => {
+                  trigger.current = event.currentTarget;
+                  setSelected({ id, scope: scope! });
+                }}
+              >
+                {t('conflicts.examine', { ns: 'rosters' })} ·{' '}
+                {local?.name ??
+                  ('collection' in record.conflict ? record.conflict.collection.name : id)}
+              </Button>
+            ))}
+          </div>
+        </Alert>
+      )}
       {hasStaleCollections ? (
         <Alert variant="info" title={t('pages.staleLists')} data-testid="stale-collections-notice">
           <p className="text-sm">{t('pages.staleListsMessage')}</p>
@@ -208,6 +277,14 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
             })}
           </div>
         </div>
+      )}
+      {selectedId !== null && (
+        <CollectionConflictSheet
+          key={selectedId}
+          snapshot={conflicts.find(({ id }) => id === selectedId) ?? null}
+          onClose={closeConflict}
+          refresh={refreshConflicts}
+        />
       )}
       <CreateCollectionSheet open={createOpen} onClose={() => setCreateOpen(false)} />
     </div>

@@ -138,3 +138,48 @@ it('accepts_exact_body_limit_and_rejects_one_more_byte', async () => {
   expect((await call(request({ ...body, kind: 'roster' }), s)).status).toBe(400);
   expect(s.put).not.toHaveBeenCalled();
 });
+
+const deletion = {
+  schemaVersion: 1,
+  kind: 'collection',
+  edition: 'wh40k11ed',
+  id,
+  deleted: true,
+  updatedAt: null,
+  operationId,
+  expectedRevision: old
+};
+
+it('replays the same collection deletion', async () => {
+  const s = store();
+  s.get.mockResolvedValue({ body: JSON.stringify(doc(old)), etag: '"old"' });
+  const first = await call(request(deletion), s);
+  expect(first.status).toBe(200);
+  const stored = s.put.mock.calls[0][1];
+  expect(JSON.parse(stored)).toEqual({
+    schemaVersion: 1,
+    kind: 'collection',
+    edition: 'wh40k11ed',
+    id,
+    deleted: true,
+    updatedAt: null,
+    revision: operationId
+  });
+  s.get.mockResolvedValue({ body: stored, etag: '"new"' });
+  expect(await (await call(request(deletion), s)).json()).toEqual(await first.json());
+  expect(s.put).toHaveBeenCalledTimes(1);
+});
+
+it('rejects a stale collection deletion', async () => {
+  const s = store();
+  s.get.mockResolvedValue({ body: JSON.stringify(doc(old)), etag: '"old"' });
+  expect((await call(request({ ...deletion, expectedRevision: null }), s)).status).toBe(412);
+  expect(s.put).not.toHaveBeenCalled();
+});
+
+it('rejects a deletion for another document kind or id', async () => {
+  const s = store();
+  expect((await call(request({ ...deletion, kind: 'roster' }), s)).status).toBe(400);
+  expect((await call(request({ ...deletion, id: 'different' }), s)).status).toBe(400);
+  expect(s.get).not.toHaveBeenCalled();
+});

@@ -86,8 +86,8 @@
       "connection_required": "Connection required",
       "offline": "Offline",
       "waiting": "Waiting to sync",
-      "syncing": "Syncing lists",
-      "error": "Unable to sync lists",
+      "syncing": "Synchronization in progress",
+      "error": "Synchronization failed",
       "conflict": "Conflicts to resolve",
       "synced": "Synced",
       "idle": "Ready to sync"

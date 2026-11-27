@@ -44,8 +44,9 @@ it('settles_only_valid_collection_write_responses', async () => {
     if (expected === 'rejected' || expected === 'conflict')
       expect(mocks.settleCollectionTransfer).toHaveBeenCalledWith(
         attempt,
-        { kind: expected },
-        signal
+        { kind: status === 409 ? 'operation_reused' : expected },
+        signal,
+        undefined
       );
     else expect(mocks.settleCollectionTransfer).not.toHaveBeenCalled();
   }
@@ -61,7 +62,8 @@ it('settles_only_valid_collection_write_responses', async () => {
   expect(mocks.settleCollectionTransfer).toHaveBeenLastCalledWith(
     attempt,
     { kind: 'confirmed', revision: attempt.operationId },
-    signal
+    signal,
+    undefined
   );
 });
 it('keeps_pending_for_lost_invalid_excessive_and_uncommitted_responses', async () => {

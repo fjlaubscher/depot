@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
-  pushQueuedRosters: vi.fn(),
-  hasPendingCollectionTransfers: vi.fn(),
+  pushQueuedDocuments: vi.fn(),
   getSettings: vi.fn(),
   getSyncAvailability: vi.fn(),
   setSyncEnabled: vi.fn(),
@@ -13,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   disableAutoSelect: vi.fn(),
   renderButton: vi.fn()
 }));
-vi.mock('@/data/sync/roster-write', () => ({ pushQueuedRosters: mocks.pushQueuedRosters }));
+vi.mock('@/data/sync/roster-sync-run', () => ({ pushQueuedDocuments: mocks.pushQueuedDocuments }));
 vi.mock('@/data/offline-storage', () => ({ offlineStorage: mocks }));
 const local = vi.hoisted(() => ({
   status: 'ready',
@@ -522,7 +521,7 @@ it.each(
   await rejected;
 });
 
-it('restricts_collection_capabilities', async () => {
+it.each(['content', 'deletion'])('restricts_collection_capabilities for %s', async (kind) => {
   await start();
   await receive();
   local.scope = { accountId: identity.accountId, generation: 0 };
@@ -535,7 +534,9 @@ it('restricts_collection_capabilities', async () => {
     edition: 'wh40k11ed',
     operationId,
     expectedRevision: null,
-    collection: { id: 'r', name: 'C', factionId: 'SM', items: [], points: { current: 0 } }
+    ...(kind === 'deletion'
+      ? { id: 'r', deleted: true, updatedAt: null }
+      : { collection: { id: 'r', name: 'C', factionId: 'SM', items: [], points: { current: 0 } } })
   });
   const signal = new AbortController().signal;
   const read = { kind: 'read' as const, scope: local.scope, transferGeneration: 0 };
@@ -605,9 +606,8 @@ it('disconnectPushesBeforeClearingCredentialsAndAlwaysDisablesOnPurgeFailure', a
   await receive();
 
   local.scope = { accountId: identity.accountId, generation: 1 };
-  mocks.hasPendingCollectionTransfers.mockResolvedValue(false);
   let during: unknown;
-  mocks.pushQueuedRosters.mockImplementation(async () => {
+  mocks.pushQueuedDocuments.mockImplementation(async () => {
     during = auth.getAuthState();
     return { confirmed: 1, remaining: 0, blocked: 0, stop: 'complete' };
   });
@@ -617,7 +617,7 @@ it('disconnectPushesBeforeClearingCredentialsAndAlwaysDisablesOnPurgeFailure', a
     throw Object.assign(Error('purge'), { code: 'storage' });
   });
   await auth.disconnect();
-  expect(mocks.pushQueuedRosters).toHaveBeenCalledOnce();
+  expect(mocks.pushQueuedDocuments).toHaveBeenCalledOnce();
   expect(during).toMatchObject({ enabled: true, identity });
   expect(auth.getAuthState()).toMatchObject({ enabled: false, identity: null, error: 'storage' });
 });
@@ -657,8 +657,7 @@ it('warns when the final roster transfer is unconfirmed', async () => {
   await start();
   await receive();
   local.scope = { accountId: identity.accountId, generation: 1 };
-  mocks.hasPendingCollectionTransfers.mockResolvedValue(false);
-  mocks.pushQueuedRosters.mockResolvedValue({
+  mocks.pushQueuedDocuments.mockResolvedValue({
     confirmed: 0,
     remaining: 1,
     blocked: 0,

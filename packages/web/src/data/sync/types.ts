@@ -1,4 +1,9 @@
-import type { depot, SyncStoredRoster, RosterRemoteState } from '@depot/core';
+import type {
+  depot,
+  SyncStoredRoster,
+  RosterRemoteState,
+  CollectionRemoteState
+} from '@depot/core';
 import type { PersonalScope } from '../offline-storage';
 export type SyncTransferRecord = {
   revision: string | null;
@@ -48,8 +53,19 @@ export type SyncReadAuthorization = {
 };
 
 export type CollectionTransferAttempt = SyncTransferAttempt & { kind: 'collection-write' };
-export type CollectionTransferRecord = SyncTransferRecord;
-export type CollectionTransferSettlement = SyncTransferSettlement;
+export type CollectionSyncChange =
+  | { kind: 'upsert'; collection: depot.StoredCollection }
+  | { kind: 'delete'; updatedAt: string | null };
+export type CollectionTransferRecord = SyncTransferRecord & {
+  queued?: CollectionSyncChange | null;
+  conflict?: CollectionRemoteState;
+  remote?: { etag: string; revision: string };
+  rejection?: 'operation_reused';
+  refused?: true;
+};
+export type CollectionTransferSettlement =
+  | Exclude<RosterTransferSettlement, { kind: 'conflict' }>
+  | { kind: 'conflict'; remote?: CollectionRemoteState };
 
 export type DisconnectPermit = {
   scope: PersonalScope;
@@ -68,6 +84,12 @@ export type RosterConflictSnapshot = {
   id: string;
   local: depot.StoredRoster | null;
   record: RosterSyncRecord;
+};
+export type CollectionConflictSnapshot = {
+  scope: PersonalScope;
+  id: string;
+  local: depot.StoredCollection | null;
+  record: CollectionTransferRecord & { conflict: CollectionRemoteState };
 };
 export type RosterConflictChoice =
   { kind: 'server' } | { kind: 'local' } | { kind: 'both'; copyName: string };

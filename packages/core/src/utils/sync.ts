@@ -7,6 +7,8 @@ import type {
   SyncStoredRoster,
   CollectionBackupRequest,
   CollectionBackupDocument,
+  CollectionWriteRequest,
+  CollectionRemoteState,
   SyncStoredCollection
 } from '../types/sync.js';
 import { getRosterDetachments } from './roster.js';
@@ -231,7 +233,11 @@ export function parseRosterBackupDocument(value: unknown): RosterBackupDocument 
   };
 }
 
-function deletion(value: unknown, keys: string[]) {
+function deletion<Kind extends 'roster' | 'collection'>(
+  value: unknown,
+  keys: string[],
+  kind: Kind
+) {
   const v = object(value, [
     'schemaVersion',
     'kind',
@@ -241,16 +247,11 @@ function deletion(value: unknown, keys: string[]) {
     'updatedAt',
     ...keys
   ]);
-  if (
-    v.schemaVersion !== 1 ||
-    v.kind !== 'roster' ||
-    v.edition !== 'wh40k11ed' ||
-    v.deleted !== true
-  )
+  if (v.schemaVersion !== 1 || v.kind !== kind || v.edition !== 'wh40k11ed' || v.deleted !== true)
     invalid();
   return {
     schemaVersion: 1 as const,
-    kind: 'roster' as const,
+    kind,
     edition: 'wh40k11ed' as const,
     id: id(v.id),
     deleted: true as const,
@@ -260,7 +261,7 @@ function deletion(value: unknown, keys: string[]) {
 export function parseRosterWriteRequest(value: unknown): RosterWriteRequest {
   if (!value || typeof value !== 'object' || !('deleted' in value))
     return parseRosterBackupRequest(value);
-  const base = deletion(value, ['operationId', 'expectedRevision']);
+  const base = deletion(value, ['operationId', 'expectedRevision'], 'roster');
   const v = value as Record<string, unknown>;
   return {
     schemaVersion: base.schemaVersion,
@@ -276,7 +277,7 @@ export function parseRosterWriteRequest(value: unknown): RosterWriteRequest {
 export function parseRosterRemoteState(value: unknown): RosterRemoteState {
   if (!value || typeof value !== 'object' || !('deleted' in value))
     return parseRosterBackupDocument(value);
-  const base = deletion(value, ['revision']);
+  const base = deletion(value, ['revision'], 'roster');
   return {
     schemaVersion: base.schemaVersion,
     kind: base.kind,
@@ -291,7 +292,7 @@ export function parseRosterRemoteState(value: unknown): RosterRemoteState {
 export function parseCollectionListPage(
   value: unknown
 ): import('../types/sync.js').CollectionListPage {
-  const v = object(value, ['ids', 'nextCursor']);
+  const v = object(value, ['ids', 'nextCursor', 'etags']);
   const ids = list(v.ids, 20, id);
   if (new Set(ids).size !== ids.length) invalid();
   const next = v.nextCursor;
@@ -300,7 +301,15 @@ export function parseCollectionListPage(
     (typeof next !== 'string' || !next || next.length > 4096 || /[\x00-\x1f\x7f-\x9f]/.test(next))
   )
     invalid();
-  return { ids, nextCursor: next as string | null };
+  const page = { ids, nextCursor: next as string | null };
+  if (!Object.hasOwn(v, 'etags')) return page;
+  const etags = object(v.etags, ids);
+  return {
+    ...page,
+    etags: Object.fromEntries(
+      Object.entries(etags).map(([key, value]) => [key, parseSyncEtag(value)])
+    )
+  };
 }
 
 function projectUnit(u: StoredCollectionUnit | StoredRoster['units'][number]) {
@@ -398,6 +407,37 @@ export function parseCollectionBackupDocument(value: unknown): CollectionBackupD
     collection: parseCollection(v.collection)
   };
 }
+export function parseCollectionWriteRequest(value: unknown): CollectionWriteRequest {
+  if (!value || typeof value !== 'object' || !('deleted' in value))
+    return parseCollectionBackupRequest(value);
+  const base = deletion(value, ['operationId', 'expectedRevision'], 'collection');
+  const v = value as Record<string, unknown>;
+  return {
+    schemaVersion: base.schemaVersion,
+    kind: base.kind,
+    edition: base.edition,
+    operationId: uuid(v.operationId),
+    expectedRevision: v.expectedRevision === null ? null : uuid(v.expectedRevision),
+    id: base.id,
+    deleted: true,
+    updatedAt: base.updatedAt
+  };
+}
+export function parseCollectionRemoteState(value: unknown): CollectionRemoteState {
+  if (!value || typeof value !== 'object' || !('deleted' in value))
+    return parseCollectionBackupDocument(value);
+  const base = deletion(value, ['revision'], 'collection');
+  return {
+    schemaVersion: base.schemaVersion,
+    kind: base.kind,
+    edition: base.edition,
+    revision: uuid((value as Record<string, unknown>).revision),
+    id: base.id,
+    deleted: true,
+    updatedAt: base.updatedAt
+  };
+}
+
 export function parseSyncEtag(value: unknown): string {
   if (
     typeof value !== 'string' ||
@@ -409,16 +449,7 @@ export function parseSyncEtag(value: unknown): string {
 }
 
 export function parseRosterListPage(value: unknown): import('../types/sync.js').RosterListPage {
-  const v = object(value, ['ids', 'nextCursor', 'etags']);
-  const page = parseCollectionListPage({ ids: v.ids, nextCursor: v.nextCursor });
-  if (!Object.hasOwn(v, 'etags')) return page;
-  const etags = object(v.etags, page.ids);
-  return {
-    ...page,
-    etags: Object.fromEntries(
-      Object.entries(etags).map(([key, value]) => [key, parseSyncEtag(value)])
-    )
-  };
+  return parseCollectionListPage(value);
 }
 
 export function classifyRosterReception(input: {

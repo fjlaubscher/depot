@@ -297,6 +297,12 @@ test('refuses_invalid_missing_and_uncertain_snapshots_and_rolls_back_preparation
   for (const key of ['missing', 'invalid', 'rollback', 'aborted', 'incompatible'] as const)
     expect(result[key]).toBe(true);
   expect(result.empty).toBeNull();
-  expect(result.rejected).toEqual({ revision: null, pending: null, blocked: false });
+  expect(result.rejected).toEqual({
+    revision: null,
+    pending: null,
+    blocked: false,
+    queued: { kind: 'upsert', collection },
+    refused: true
+  });
   expect(result.local).toEqual(collection);
 });

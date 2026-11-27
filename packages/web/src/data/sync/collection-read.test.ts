@@ -89,3 +89,29 @@ it('cancels_response_consumption', async () => {
   await rejected;
   expect(cancelled).toBe(true);
 });
+
+it('carries validated ETags from collection listings and documents', async () => {
+  const page = { ids: ['r'], nextCursor: null, etags: { r: '"revision"' } };
+  expect(await readCollectionPage(session(Response.json(page)), null)).toEqual(page);
+  expect(
+    await readRemoteCollection(
+      session(
+        Response.json(document, {
+          headers: { ETag: '"revision"' }
+        })
+      ),
+      'r'
+    )
+  ).toEqual({ status: 'found', document, etag: '"revision"' });
+  await expect(
+    readCollectionPage(
+      session(
+        Response.json({
+          ...page,
+          etags: { extra: '"revision"' }
+        })
+      ),
+      null
+    )
+  ).rejects.toMatchObject({ code: 'invalid_response' });
+});

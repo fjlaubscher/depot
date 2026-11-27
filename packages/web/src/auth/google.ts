@@ -1,5 +1,5 @@
 import {
-  parseCollectionBackupRequest,
+  parseCollectionWriteRequest,
   parseCollectionListPage,
   parseRosterListPage
 } from '@depot/core/utils/sync';
@@ -295,15 +295,10 @@ async function stop(logout: boolean) {
       await binding?.catch(() => {});
       await changePersonalAccount(null, undefined, undefined, async (permit) => {
         disconnectUnconfirmed = true;
-        const legacy = await offlineStorage.hasPendingCollectionTransfers(
-          permit.scope,
-          permit.signal,
-          permit
-        );
-        const { pushQueuedRosters } = await import('@/data/sync/roster-write');
-        const summary = await pushQueuedRosters(permit.scope, permit.signal, permit);
+        const { pushQueuedDocuments } = await import('@/data/sync/roster-sync-run');
+        const summary = await pushQueuedDocuments(permit.scope, permit.signal, permit);
         if (isDisconnectPermitValid(permit, permit.scope))
-          disconnectUnconfirmed = legacy || summary.remaining > 0 || summary.stop !== 'complete';
+          disconnectUnconfirmed = summary.remaining > 0 || summary.stop !== 'complete';
       });
     } catch (error) {
       detachError = personalError(error);
@@ -517,8 +512,11 @@ export async function withSyncSession<T>(
           !/^[A-Za-z0-9_-]{1,128}$/.test(collectionId)
         )
           throw new Error('Invalid transfer');
-        const request = parseCollectionBackupRequest(JSON.parse(body));
-        if (request.collection.id !== attempt.id || request.operationId !== attempt.operationId)
+        const request = parseCollectionWriteRequest(JSON.parse(body));
+        if (
+          ('collection' in request ? request.collection.id : request.id) !== attempt.id ||
+          request.operationId !== attempt.operationId
+        )
           throw new Error('Invalid transfer');
         used = true;
         await persistent();

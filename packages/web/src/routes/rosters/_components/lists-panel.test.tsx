@@ -162,7 +162,9 @@ it('keeps conflict actions available during a cycle', async () => {
       lastExchangeAt: null
     });
     render(<ListsPanel />, { wrapper: TestWrapper });
-    expect(screen.getByTestId('roster-sync-status')).toHaveTextContent('Syncing lists');
+    expect(screen.getByTestId('roster-sync-status')).toHaveTextContent(
+      'Synchronization in progress'
+    );
     expect(screen.getByRole('button', { name: /examine.*deleted/i })).toBeEnabled();
   } finally {
     read.mockRestore();

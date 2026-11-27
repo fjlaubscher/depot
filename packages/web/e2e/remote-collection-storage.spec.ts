@@ -270,3 +270,179 @@ test('preserves_roster_links_in_both_orders', async ({ page }) => {
     expect(outcome.replay).toBe('already_present');
   }
 });
+
+test('a collection deletion rejects a stale editor in another tab', async ({ page, context }) => {
+  await page.goto('/data/index.json');
+  const data = await page.evaluate(async () => {
+    const storagePath = '/src/data/offline-storage.ts';
+    const { offlineStorage: storage } = await import(storagePath);
+    const initial = await storage.getPersonalState();
+    await storage.beginPersonalTransition(initial, 'attach');
+    const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+    const signal = new AbortController().signal;
+    const { transferGeneration } = await storage.getSyncAvailability(scope, Date.now());
+    const remote = {
+      schemaVersion: 1,
+      kind: 'collection',
+      edition: 'wh40k11ed',
+      revision: crypto.randomUUID(),
+      collection: {
+        id: 'editable',
+        name: 'Army',
+        factionId: 'SM',
+        items: [],
+        points: { current: 0 }
+      }
+    };
+    await storage.applyRemoteCollection(
+      remote,
+      { kind: 'read', scope, transferGeneration },
+      signal
+    );
+    return { scope, editor: await storage.getCollection('editable') };
+  });
+  const other = await context.newPage();
+  await other.goto('/data/index.json');
+  expect(
+    await other.evaluate(async (scope) => {
+      const storagePath = '/src/data/offline-storage.ts';
+      const { offlineStorage: storage } = await import(storagePath);
+      const signal = new AbortController().signal;
+      const cycle = await storage.beginRosterSyncCycle(scope, Date.now(), signal);
+      return storage.receiveRemoteCollection(
+        {
+          schemaVersion: 1,
+          kind: 'collection',
+          edition: 'wh40k11ed',
+          revision: crypto.randomUUID(),
+          id: 'editable',
+          deleted: true,
+          updatedAt: null
+        },
+        cycle,
+        signal
+      );
+    }, data.scope)
+  ).toBe('applied');
+  expect(
+    await page.evaluate(async ({ scope, editor }) => {
+      const storagePath = '/src/data/offline-storage.ts';
+      const { offlineStorage: storage } = await import(storagePath);
+      try {
+        await storage.saveCollection({ ...editor, name: 'Stale' }, scope, editor);
+        return 'saved';
+      } catch {
+        return storage.getCollection('editable');
+      }
+    }, data)
+  ).toBeNull();
+});
+
+test('resolves a collection conflict at most once', async ({ page, context }) => {
+  await page.goto('/data/index.json');
+  const conflict = await page.evaluate(async () => {
+    const storagePath = '/src/data/offline-storage.ts';
+    const { offlineStorage: storage } = await import(storagePath);
+    const initial = await storage.getPersonalState();
+    await storage.beginPersonalTransition(initial, 'attach');
+    const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+    const signal = new AbortController().signal;
+    const cycle = await storage.beginRosterSyncCycle(scope, Date.now(), signal);
+    const local = { id: 'c', name: 'Local', factionId: 'SM', items: [], points: { current: 0 } };
+    await storage.saveCollection(local, scope);
+    await storage.receiveRemoteCollection(
+      {
+        schemaVersion: 1,
+        kind: 'collection',
+        edition: 'wh40k11ed',
+        revision: crypto.randomUUID(),
+        id: local.id,
+        deleted: true,
+        updatedAt: null
+      },
+      cycle,
+      signal
+    );
+    return (await storage.getCollectionConflicts(scope))[0];
+  });
+  const other = await context.newPage();
+  await other.goto('/data/index.json');
+  const choose = (tab: typeof page) =>
+    tab.evaluate(async (snapshot) => {
+      const storagePath = '/src/data/offline-storage.ts';
+      const { offlineStorage: storage } = await import(storagePath);
+      return storage.resolveCollectionConflict(
+        snapshot,
+        { kind: 'both', copyName: 'Local (conflict)' },
+        new AbortController().signal
+      );
+    }, conflict);
+  const outcomes = await Promise.all([choose(page), choose(other)]);
+  expect(outcomes.map(({ kind }: { kind: string }) => kind).sort()).toEqual(['resolved', 'stale']);
+  const result = await page.evaluate(async (scope) => {
+    const storagePath = '/src/data/offline-storage.ts';
+    const { offlineStorage: storage } = await import(storagePath);
+    return {
+      collections: await storage.getCollections(),
+      queued: await storage.listQueuedCollectionIds(scope, new AbortController().signal)
+    };
+  }, conflict.scope);
+  expect(result.collections).toEqual([expect.objectContaining({ name: 'Local (conflict)' })]);
+  expect(result.queued).toEqual([result.collections[0].id]);
+});
+
+test('keeps the local version conditional on the revision displayed', async ({ page }) => {
+  await page.goto('/data/index.json');
+  const result = await page.evaluate(async () => {
+    const path = '/src/data/offline-storage.ts';
+    const { offlineStorage: storage } = await import(path);
+    const initial = await storage.getPersonalState();
+    await storage.beginPersonalTransition(initial, 'attach');
+    const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+    const signal = new AbortController().signal;
+    const cycle = await storage.beginRosterSyncCycle(scope, Date.now(), signal);
+    const collection = {
+      id: 'c',
+      name: 'Local',
+      factionId: 'SM',
+      items: [],
+      points: { current: 0 }
+    };
+    const remote = {
+      schemaVersion: 1,
+      kind: 'collection',
+      edition: 'wh40k11ed',
+      revision: crypto.randomUUID(),
+      collection: { ...collection, name: 'Original' }
+    };
+    await storage.receiveRemoteCollection(remote, cycle, signal);
+    await storage.saveCollection(collection, scope);
+    const first = { ...remote, revision: crypto.randomUUID() };
+    await storage.receiveRemoteCollection(first, cycle, signal);
+    const [snapshot] = await storage.getCollectionConflicts(scope);
+    const resolution = await storage.resolveCollectionConflict(snapshot, { kind: 'local' }, signal);
+    const later = {
+      ...remote,
+      revision: crypto.randomUUID(),
+      collection: { ...collection, name: 'Changed again' }
+    };
+    await storage.receiveRemoteCollection(later, cycle, signal);
+    const [next] = await storage.getCollectionConflicts(scope);
+    const stale = await storage.resolveCollectionConflict(snapshot, { kind: 'server' }, signal);
+    const local = await storage.getCollection('c');
+    const record = await storage.getCollectionTransfer('c', scope);
+    return {
+      resolution,
+      stale,
+      local,
+      remote: next.record.conflict,
+      base: record.revision,
+      revision: first.revision
+    };
+  });
+  expect(result.resolution).toEqual({ kind: 'resolved', copyId: null, queued: true });
+  expect(result.stale).toEqual({ kind: 'stale' });
+  expect(result.base).toBe(result.revision);
+  expect(result.local).toMatchObject({ name: 'Local' });
+  expect(result.remote).toMatchObject({ collection: { name: 'Changed again' } });
+});

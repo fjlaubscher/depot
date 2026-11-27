@@ -3,7 +3,15 @@ import { offlineStorage, samePersonalScope, type PersonalScope } from '../offlin
 import { drainPersonalEditors } from '../personal-session';
 import { abortable, withRosterSyncLock } from './roster-cycle';
 import { readRosterPage, readRemoteRoster, RosterReadError } from './roster-read';
-import { SyncTransferError, type SyncCycleAuthorization } from './types';
+import {
+  SyncTransferError,
+  type SyncCycleAuthorization,
+  type RosterReceptionResult
+} from './types';
+import type { PrivateSyncSession } from '@/auth/keycloak';
+import type { RosterListPage } from '@depot/core';
+import { CollectionReadError } from './collection-read';
+import type { CollectionTransferRecord, RosterSyncRecord } from './types';
 
 export type RosterPullSummary = {
   applied: number;
@@ -48,33 +56,74 @@ function failure(error: unknown, signal: AbortSignal): RosterPullSummary['stop']
   if (error instanceof Error && error.message === 'connection_required')
     return 'connection_required';
   if (!navigator.onLine) return 'offline';
-  return error instanceof RosterReadError && error.code !== 'unavailable'
+  return (error instanceof RosterReadError || error instanceof CollectionReadError) &&
+    error.code !== 'unavailable'
     ? 'invalid_remote'
     : 'partial';
 }
 
-// The engine calling this entry point owns the shared lock and the admitted cycle.
+type RemoteRead<State> =
+  { status: 'found'; document: State; etag?: string | null } | { status: 'missing' };
+type PullSource<State> = {
+  kind: 'roster' | 'collection';
+  readPage: (session: PrivateSyncSession, cursor: string | null) => Promise<RosterListPage>;
+  readDocument: (session: PrivateSyncSession, id: string) => Promise<RemoteRead<State>>;
+  getRecord: (
+    id: string,
+    scope: PersonalScope
+  ) => Promise<RosterSyncRecord | CollectionTransferRecord | null>;
+  receive: (
+    document: State,
+    etag: string | null,
+    cycle: SyncCycleAuthorization,
+    signal?: AbortSignal
+  ) => Promise<RosterReceptionResult>;
+};
+
+const rosters: PullSource<import('@depot/core').RosterRemoteState> = {
+  kind: 'roster',
+  readPage: readRosterPage,
+  readDocument: readRemoteRoster,
+  getRecord: (id, scope) => offlineStorage.getRosterSync(id, scope),
+  receive: (document, etag, cycle, signal) =>
+    signal
+      ? offlineStorage.receiveRemoteRoster(document, etag, cycle, signal)
+      : offlineStorage.receiveRemoteRoster(document, etag, cycle)
+};
+
 export async function pullRostersInCycle(
   cycle: SyncCycleAuthorization,
   reconciledScope: PersonalScope | null,
-  advance?: () => void
+  advance?: () => void,
+  signal?: AbortSignal
 ): Promise<RosterPullSummary> {
-  return receiveCycle(cycle, reconciledScope, summary(), advance);
+  return receiveCycle(rosters, cycle, reconciledScope, advance, signal);
 }
-async function receiveCycle(
+
+export async function receiveCycle<State>(
+  source: PullSource<State>,
   cycle: SyncCycleAuthorization,
   reconciledScope: PersonalScope | null,
-  result: RosterPullSummary,
-  advance?: () => void
+  advance?: () => void,
+  phaseSignal?: AbortSignal,
+  result = summary()
 ): Promise<RosterPullSummary> {
   if (!reconciled(cycle.scope, reconciledScope))
     return { ...result, stop: 'initial_reconciliation_required' };
-  const signal = cycle.signal;
+  const signal = phaseSignal ? AbortSignal.any([cycle.signal, phaseSignal]) : cycle.signal;
+  const update = (patch: Parameters<typeof offlineStorage.updateRosterSyncProgress>[1]) =>
+    source.kind === 'roster' && !phaseSignal
+      ? offlineStorage.updateRosterSyncProgress(cycle, patch)
+      : offlineStorage.updateRosterSyncProgress(cycle, patch, signal, source.kind);
   try {
     if (offlineStorage.checkRosterSyncCycle(cycle, cycle.scope))
       throw new SyncTransferError('scope');
+    const continueAfterDocumentError = source.kind === 'collection' || phaseSignal !== undefined;
     const ids = new Set<string>();
-    const progress = await offlineStorage.getRosterSyncProgress(cycle.scope);
+    const progress =
+      source.kind === 'roster'
+        ? await offlineStorage.getRosterSyncProgress(cycle.scope)
+        : await offlineStorage.getRosterSyncProgress(cycle.scope, source.kind);
     const cursors = new Set(progress.visitedCursors);
     let cursor = progress.cursor;
     let firstPage = true;
@@ -94,11 +143,16 @@ async function receiveCycle(
     do {
       if (!(await check())) break;
       const page = await abortable(
-        withSyncSession(cycle, (session) => readRosterPage(session, cursor), signal),
+        withSyncSession(cycle, (session) => source.readPage(session, cursor), signal),
         signal
       ).catch(async (error: unknown) => {
-        if (firstPage && cursor !== null && !signal.aborted && error instanceof RosterReadError) {
-          await offlineStorage.updateRosterSyncProgress(cycle, {
+        if (
+          firstPage &&
+          cursor !== null &&
+          !signal.aborted &&
+          (error instanceof RosterReadError || error instanceof CollectionReadError)
+        ) {
+          await update({
             cursor: null,
             visitedCursors: []
           });
@@ -111,16 +165,16 @@ async function receiveCycle(
       firstPage = false;
       signal.throwIfAborted();
       if (page.nextCursor !== null && cursors.has(page.nextCursor)) {
-        await offlineStorage.updateRosterSyncProgress(cycle, { cursor: null, visitedCursors: [] });
+        await update({ cursor: null, visitedCursors: [] });
         result.stop = 'invalid_remote';
         return result;
       }
-      await offlineStorage.updateRosterSyncProgress(cycle, { lastExchangeAt: Date.now() });
+      if (source.kind === 'roster') await update({ lastExchangeAt: Date.now() });
       for (const id of page.ids) {
         if (ids.has(id)) continue;
         ids.add(id);
         if (!(await check())) return result;
-        const record = await offlineStorage.getRosterSync(id, cycle.scope);
+        const record = await source.getRecord(id, cycle.scope);
         const cache = record?.remote;
         if (
           cache &&
@@ -133,38 +187,58 @@ async function receiveCycle(
           continue;
         }
         const remote = await abortable(
-          withSyncSession(cycle, (session) => readRemoteRoster(session, id), signal),
+          withSyncSession(cycle, (session) => source.readDocument(session, id), signal),
           signal
-        );
+        ).catch((error: unknown) => {
+          if (
+            continueAfterDocumentError &&
+            (error instanceof RosterReadError || error instanceof CollectionReadError) &&
+            !signal.aborted
+          ) {
+            const stop = failure(error, signal);
+            if (stop === 'invalid_remote' || stop === 'partial') {
+              if (result.stop !== 'invalid_remote') result.stop = stop;
+              return null;
+            }
+          }
+          throw error;
+        });
         signal.throwIfAborted();
+        if (!remote) continue;
         if (remote.status === 'missing') {
           result.stop = 'invalid_remote';
+          if (continueAfterDocumentError) continue;
           return result;
         }
         try {
-          await abortable(drainPersonalEditors(), signal);
+          if (source.kind === 'roster') await abortable(drainPersonalEditors(), signal);
         } catch {
           signal.throwIfAborted();
           throw new SyncTransferError('storage');
         }
         if (!(await check())) return result;
-        const received = await offlineStorage.receiveRemoteRoster(
+        const received = await source.receive(
           remote.document,
-          remote.etag,
-          cycle
+          remote.etag ?? null,
+          cycle,
+          phaseSignal ? signal : undefined
         );
-        if (received !== 'uncertain' && remote.etag !== null && remote.etag === page.etags?.[id])
+        if (received !== 'uncertain' && remote.etag != null && remote.etag === page.etags?.[id])
           advance?.();
         if (received === 'applied') result.applied++;
         else if (received === 'unchanged') result.unchanged++;
         else if (received === 'uncertain') result.uncertain++;
         else result.conflicts++;
       }
+      if (result.stop !== 'complete') return result;
       if (cursor !== null) cursors.add(cursor);
       cursor = page.nextCursor;
-      await offlineStorage.updateRosterSyncProgress(cycle, {
+      await update({
         cursor,
-        visitedCursors: cursor === null ? [] : [...cursors]
+        visitedCursors: cursor === null ? [] : [...cursors],
+        ...(source.kind === 'collection'
+          ? { lastCycle: cursor === null ? 'complete' : 'incomplete' }
+          : {})
       });
       if (cursor !== null) advance?.();
     } while (cursor !== null);
@@ -187,7 +261,7 @@ export async function pullRosters(
     return await withRosterSyncLock(expected, signal, undefined, async (combined) => {
       const cycle = await offlineStorage.beginRosterSyncCycle(expected, Date.now(), combined);
       try {
-        return await receiveCycle(cycle, reconciledScope, result);
+        return await receiveCycle(rosters, cycle, reconciledScope, undefined, undefined, result);
       } finally {
         offlineStorage.finishRosterSyncCycle(cycle);
       }

@@ -8,6 +8,7 @@ import {
 import { ROSTER_SYNC_LOCK } from './roster-cycle';
 import { runRosterSyncCycle, type RosterCycleOutcome } from './roster-sync-run';
 import { listExecutableRosterIds } from './roster-write';
+import { listExecutableCollectionIds } from './collection-write';
 
 export type RosterSyncSnapshot = Readonly<{
   status:
@@ -157,11 +158,22 @@ export function startRosterSync(getReconciledScope: () => PersonalScope | null):
       publish({ ...empty, status: enabled ? 'connection_required' : 'disabled' });
       return;
     }
-    const [available, progress, queued, conflicts] = await Promise.all([
+    const [
+      available,
+      progress,
+      queued,
+      conflicts,
+      collectionProgress,
+      collectionQueued,
+      collectionConflicts
+    ] = await Promise.all([
       offlineStorage.getSyncAvailability(scope, Date.now(), undefined, false),
       offlineStorage.getRosterSyncProgress(scope),
       offlineStorage.listQueuedRosterIds(scope, new AbortController().signal),
-      offlineStorage.getRosterConflicts(scope)
+      offlineStorage.getRosterConflicts(scope),
+      offlineStorage.getRosterSyncProgress(scope, 'collection'),
+      offlineStorage.listQueuedCollectionIds(scope, new AbortController().signal),
+      offlineStorage.getCollectionConflicts(scope)
     ]);
     if (!isCurrent()) return;
     const generationChanged = transferGeneration !== available.transferGeneration;
@@ -178,14 +190,19 @@ export function startRosterSync(getReconciledScope: () => PersonalScope | null):
     const syncing = locks?.held?.some((lock) => lock.name === ROSTER_SYNC_LOCK);
     const now = Date.now();
     const due = Math.max(backoffAt, available.nextAllowedAt);
+    const proof = getReconciledScope();
+    const reconciled = !!proof && samePersonalScope(scope, proof);
     if (mayRun && !needsConnection && pending && !active) {
-      const proof = getReconciledScope();
-      if (!proof || !samePersonalScope(scope, proof)) {
-        if (!queued.length) pending = false;
+      if (!reconciled) {
+        if (!queued.length && !collectionQueued.length) pending = false;
         else if (due > now) {
-          const executable = await listExecutableRosterIds(scope, new AbortController().signal);
+          const signal = new AbortController().signal;
+          const [rosters, collections] = await Promise.all([
+            listExecutableRosterIds(scope, signal),
+            listExecutableCollectionIds(scope, signal)
+          ]);
           if (!isCurrent()) return;
-          if (!executable.length) pending = false;
+          if (!rosters.length && !collections.length) pending = false;
         }
       }
     }
@@ -203,13 +220,18 @@ export function startRosterSync(getReconciledScope: () => PersonalScope | null):
             ? 'syncing'
             : active || pending
               ? 'waiting'
-              : conflicts.length
+              : conflicts.length || collectionConflicts.length
                 ? 'conflict'
                 : failed || progress.lastCycle === 'error' || !navigator.locks
                   ? 'error'
-                  : queued.length || progress.cursor !== null
+                  : queued.length ||
+                      collectionQueued.length ||
+                      progress.cursor !== null ||
+                      collectionProgress.cursor !== null
                     ? 'waiting'
-                    : progress.lastCycle === 'complete'
+                    : progress.lastCycle === 'complete' &&
+                        collectionProgress.lastCycle === 'complete' &&
+                        reconciled
                       ? 'synced'
                       : 'idle';
     publish({

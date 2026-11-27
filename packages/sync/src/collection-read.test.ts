@@ -89,6 +89,27 @@ it('rejects_repeated_cursors_wrong_kinds_and_excessive_storage_bodies', async ()
   expect((await call(s, null, '?cursor=next')).status).toBe(503);
   s.get.mockResolvedValue({ body: 'é'.repeat(131073), etag: 'x' });
   expect((await call(s, 'r')).status).toBe(503);
-  s.get.mockResolvedValue({ body: JSON.stringify({ ...document, kind: 'roster' }), etag: 'x' });
+  s.get.mockResolvedValue({ body: JSON.stringify({ ...document, kind: 'roster' }), etag: '"x"' });
   expect((await call(s, 'r')).status).toBe(422);
+});
+
+it('lists ETags and reads a collection deletion without content', async () => {
+  const s = store();
+  const key = 'accounts/a/collections/r.json';
+  s.list.mockResolvedValue({
+    keys: [key],
+    nextCursor: null,
+    etags: { [key]: '"private"' }
+  } as never);
+  expect(await (await call(s)).json()).toEqual({
+    ids: ['r'],
+    nextCursor: null,
+    etags: { r: '"private"' }
+  });
+  const { collection: _collection, ...state } = document;
+  const marker = { ...state, id: 'r', deleted: true, updatedAt: null };
+  s.get.mockResolvedValue({ body: JSON.stringify(marker), etag: '"private"' });
+  const response = await call(s, 'r');
+  expect(response.headers.get('etag')).toBe('"private"');
+  expect(await response.json()).toEqual(marker);
 });

@@ -17,7 +17,7 @@ type Snapshot = Readonly<{
 }>;
 let snapshot: Snapshot = { status: 'loading', scope: null, error: null };
 const listeners = new Set<() => void>();
-type SyncReason = 'local-work' | 'refresh';
+type SyncReason = 'local-work' | 'refresh' | 'collection-refresh';
 const syncListeners = new Set<(reason: SyncReason) => void>();
 export const subscribeSyncState = (listener: (reason: SyncReason) => void) => {
   syncListeners.add(listener);
@@ -31,7 +31,7 @@ function publishSync(reason: SyncReason, scope: PersonalScope | null) {
 }
 export function notifySyncState(reason: SyncReason = 'refresh', scope = snapshot.scope) {
   publishSync(reason, scope);
-  channel?.postMessage(reason === 'local-work' ? { reason, scope } : 'sync');
+  channel?.postMessage(reason === 'refresh' ? 'sync' : { reason, scope });
 }
 const tasks = new Set<Promise<unknown>>();
 const editors = new Set<() => Promise<void>>();
@@ -160,7 +160,8 @@ export function initializePersonalSession(): Promise<void> {
       channel = new BroadcastChannel('depot-personal');
       channel.addEventListener('message', (event) => {
         if (event.data === 'sync') publishSync('refresh', null);
-        if (event.data?.reason === 'local-work') publishSync('local-work', event.data.scope);
+        if (event.data?.reason === 'local-work' || event.data?.reason === 'collection-refresh')
+          publishSync(event.data.reason, event.data.scope);
         if (event.data === 'pause') void pause().catch(() => {});
         if (event.data === 'resume') void reconcile().catch(() => {});
       });
@@ -298,6 +299,7 @@ export async function changePersonalAccount(
 }
 
 const disconnectPermits = new WeakMap<DisconnectPermit, number>();
+export const getDisconnectDeadline = (permit: DisconnectPermit) => disconnectPermits.get(permit);
 export function isDisconnectPermitValid(
   permit: DisconnectPermit,
   scope: PersonalScope,

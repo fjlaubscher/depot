@@ -109,3 +109,131 @@ for (const lost of [false, true])
       )
     ).toEqual(after.local);
   });
+
+test('queues a save across reload and cancels an unsent creation on deletion', async ({ page }) => {
+  await page.goto('/data/index.json');
+  const scope = await page.evaluate(
+    async ({ path, collection }) => {
+      const { offlineStorage: storage } = await import(path);
+      const initial = await storage.getPersonalState();
+      await storage.beginPersonalTransition(initial, 'attach');
+      const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      await storage.saveCollection(collection, scope);
+      return scope;
+    },
+    { path, collection }
+  );
+  await page.reload();
+  expect(
+    await page.evaluate(
+      async ({ path, scope }) => {
+        const { offlineStorage: storage } = await import(path);
+        return storage.listQueuedCollectionIds(scope, new AbortController().signal);
+      },
+      { path, scope }
+    )
+  ).toEqual(['c']);
+  await page.evaluate(
+    async ({ path, scope }) => {
+      const { offlineStorage: storage } = await import(path);
+      await storage.deleteCollection('c', scope);
+    },
+    { path, scope }
+  );
+  expect(
+    await page.evaluate(
+      async ({ path, scope }) => {
+        const { offlineStorage: storage } = await import(path);
+        return storage.listQueuedCollectionIds(scope, new AbortController().signal);
+      },
+      { path, scope }
+    )
+  ).toEqual([]);
+});
+
+test('unblocks a newer deletion when a 412 replay is then confirmed', async ({ page }) => {
+  await page.goto('/data/index.json');
+  const state = await page.evaluate(
+    async ({ path, collection }) => {
+      const { offlineStorage: storage } = await import(path);
+      const initial = await storage.getPersonalState();
+      await storage.beginPersonalTransition(initial, 'attach');
+      const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const signal = new AbortController().signal;
+      await storage.saveCollection(collection, scope);
+      const first = await storage.prepareCollectionTransfer('c', scope, signal);
+      await storage.deleteCollection('c', scope);
+      await storage.settleCollectionTransfer(first, { kind: 'conflict' }, signal);
+      await storage.settleCollectionTransfer(
+        first,
+        { kind: 'confirmed', revision: first.operationId },
+        signal
+      );
+      const record = await storage.getCollectionTransfer('c', scope);
+      return { record, revision: first.operationId };
+    },
+    { path, collection }
+  );
+  expect(state.record).toMatchObject({
+    revision: state.revision,
+    pending: null,
+    queued: { kind: 'delete' },
+    blocked: false
+  });
+});
+
+test('keeps oversized local work and rolls back a save when tracking fails', async ({ page }) => {
+  await page.goto('/data/index.json');
+  const state = await page.evaluate(
+    async ({ path, collection }) => {
+      const { offlineStorage: storage } = await import(path);
+      const initial = await storage.getPersonalState();
+      await storage.beginPersonalTransition(initial, 'attach');
+      const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const signal = new AbortController().signal;
+      const original = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args) {
+        if (this.name === 'collectionTransfers') throw Error('tracking unavailable');
+        return original.apply(this, args);
+      };
+      try {
+        await storage.saveCollection(collection, scope).then(
+          () => {
+            throw Error('Expected storage failure');
+          },
+          () => {}
+        );
+      } finally {
+        IDBObjectStore.prototype.put = original;
+      }
+      const rolledBack = await storage.getCollection('c');
+      const items = Array.from({ length: 700 }, (_, i) => ({
+        id: 'u-' + i,
+        datasheet: {
+          id: 'captain',
+          slug: 'captain',
+          name: 'Captain',
+          factionSlug: 'space-marines'
+        },
+        modelCost: { datasheetId: 'captain', line: '1', description: 'x'.repeat(300), cost: '1' },
+        selectedWargear: [],
+        selectedWargearAbilities: [],
+        state: 'sprue'
+      }));
+      await storage.saveCollection({ ...collection, items }, scope);
+      const code = await storage.prepareCollectionTransfer('c', scope, signal).then(
+        () => 'sent',
+        (error) => error.code
+      );
+      const record = await storage.getCollectionTransfer('c', scope);
+      return {
+        rolledBack,
+        code,
+        refused: record.refused,
+        items: (await storage.getCollection('c')).items.length
+      };
+    },
+    { path, collection }
+  );
+  expect(state).toEqual({ rolledBack: null, code: 'stale_base', refused: true, items: 700 });
+});

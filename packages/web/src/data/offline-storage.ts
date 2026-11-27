@@ -1,7 +1,8 @@
 import { notifySyncState, isDisconnectPermitValid } from './personal-session';
 import {
   parseCollectionBackupDocument,
-  parseCollectionBackupRequest,
+  parseCollectionRemoteState,
+  parseCollectionWriteRequest,
   toSyncStoredCollection,
   parseRosterBackupDocument,
   toSyncStoredRoster,
@@ -25,6 +26,8 @@ import {
   type RosterSyncChange,
   type RosterTransferSettlement,
   type CollectionTransferRecord,
+  type CollectionSyncChange,
+  type CollectionConflictSnapshot,
   type CollectionTransferAttempt,
   type CollectionTransferSettlement,
   type SyncAvailability,
@@ -35,7 +38,8 @@ import type {
   SyncStoredRoster,
   RosterBackupDocument,
   RosterRemoteState,
-  CollectionBackupDocument
+  CollectionBackupDocument,
+  CollectionRemoteState
 } from '@depot/core';
 import { mergeSettingsWithDefaults } from '@/constants/settings';
 import { normalizeDatasheetWargear } from '@depot/core/utils/wargear';
@@ -75,8 +79,8 @@ export type PersonalScope = Readonly<{ accountId: string | null; generation: num
 export type PersonalState = PersonalScope & { transitionId: string | null };
 const rosterCycles = new WeakMap<SyncCycleAuthorization, { disconnect?: DisconnectPermit }>();
 const initialPersonalState: PersonalState = { accountId: null, generation: 0, transitionId: null };
-const rosterProgressKey = (scope: PersonalScope) => [
-  'roster-progress',
+const rosterProgressKey = (scope: PersonalScope, kind: 'roster' | 'collection' = 'roster') => [
+  `${kind}-progress`,
   scope.accountId!,
   scope.generation
 ];
@@ -375,8 +379,11 @@ class OfflineStorage {
         read.onsuccess = () => {
           if (state.accountId !== accountId || !!read.result?.syncEnabled !== (accountId !== null))
             this.bumpTransferGeneration(tx);
-          if (state.accountId && state.accountId !== accountId)
-            tx.objectStore(STORES.SYNC_CONTROL).delete(rosterProgressKey(state));
+          if (state.accountId && state.accountId !== accountId) {
+            const sync = tx.objectStore(STORES.SYNC_CONTROL);
+            sync.delete(rosterProgressKey(state));
+            sync.delete(rosterProgressKey(state, 'collection'));
+          }
           if (state.accountId && state.accountId !== accountId)
             tx.objectStore(STORES.ROSTER_SYNC).delete(
               IDBKeyRange.bound(
@@ -819,9 +826,191 @@ class OfflineStorage {
       signal,
       [STORES.COLLECTIONS, STORES.COLLECTION_TRANSFERS]
     ).then((result) => {
-      notifySyncState();
+      if (result === 'added') notifySyncState('collection-refresh', authorization.scope);
       return result;
     });
+  }
+
+  async receiveRemoteCollection(
+    state: CollectionRemoteState,
+    cycle: SyncCycleAuthorization,
+    signal: AbortSignal,
+    etag?: string
+  ): Promise<RosterReceptionResult> {
+    const remote = parseCollectionRemoteState(state);
+    if (etag !== undefined) parseSyncEtag(etag);
+    if (this.checkRosterSyncCycle(cycle, cycle.scope)) throw new SyncTransferError('scope');
+    const id = 'collection' in remote ? remote.collection.id : remote.id;
+    const result = await this.syncTransaction<RosterReceptionResult>(
+      cycle.scope,
+      async (tx, generation) => {
+        this.checkRosterSyncCycle(cycle, cycle.scope, generation);
+        const collections = tx.objectStore(STORES.COLLECTIONS);
+        const store = tx.objectStore(STORES.COLLECTION_TRANSFERS);
+        const key = [cycle.scope.accountId!, cycle.scope.generation, id];
+        const [local, record] = await Promise.all([req(collections.get(id)), req(store.get(key))]);
+        const current: CollectionTransferRecord = record ?? {
+          revision: null,
+          pending: null,
+          blocked: false
+        };
+        let decision: RosterReceptionResult;
+        if (current.pending) {
+          const request = parseCollectionWriteRequest(JSON.parse(current.pending.body));
+          decision =
+            remote.revision === request.expectedRevision ||
+            remote.revision === current.pending.operationId
+              ? 'uncertain'
+              : 'conflict';
+        } else {
+          const classified = classifyRosterReception({
+            localExists: !!local,
+            baseRevision: current.revision,
+            remoteRevision: remote.revision,
+            dirty: !!(current.queued || current.rejection),
+            blocked: current.blocked
+          });
+          decision = classified === 'apply' ? 'applied' : classified;
+        }
+        if (decision === 'applied') {
+          if ('collection' in remote) collections.put(remote.collection);
+          else collections.delete(id);
+          current.revision = remote.revision;
+        }
+        if (decision === 'conflict' || decision === 'unbased') {
+          current.blocked = true;
+          current.conflict = remote;
+        }
+        if (etag === undefined) delete current.remote;
+        else current.remote = { etag, revision: remote.revision };
+        store.put(current, key);
+        await this.patchRosterProgress(tx, cycle, generation, { lastExchangeAt: Date.now() });
+        return decision;
+      },
+      AbortSignal.any([signal, cycle.signal]),
+      [STORES.COLLECTIONS, STORES.COLLECTION_TRANSFERS]
+    );
+    notifySyncState(result === 'applied' ? 'collection-refresh' : 'refresh', cycle.scope);
+    return result;
+  }
+
+  async getCollectionConflicts(scope: PersonalScope): Promise<CollectionConflictSnapshot[]> {
+    if (!scope.accountId) return [];
+    return this.syncTransaction(
+      scope,
+      async (tx) => {
+        const store = tx.objectStore(STORES.COLLECTION_TRANSFERS);
+        const collections = tx.objectStore(STORES.COLLECTIONS);
+        const range = IDBKeyRange.bound(
+          [scope.accountId!, scope.generation, ''],
+          [scope.accountId!, scope.generation, '\uffff']
+        );
+        const records = (await req(store.getAll(range))) as CollectionTransferRecord[];
+        return Promise.all(
+          records.flatMap((record) => {
+            const conflict = record.conflict;
+            if (!conflict) return [];
+            const id = 'collection' in conflict ? conflict.collection.id : conflict.id;
+            return [
+              req(collections.get(id)).then((local) => ({
+                scope,
+                id,
+                local: local ?? null,
+                record: { ...record, conflict }
+              }))
+            ];
+          })
+        );
+      },
+      undefined,
+      [STORES.COLLECTION_TRANSFERS, STORES.COLLECTIONS],
+      undefined,
+      false
+    );
+  }
+
+  async resolveCollectionConflict(
+    snapshot: CollectionConflictSnapshot,
+    choice: RosterConflictChoice,
+    signal: AbortSignal
+  ): Promise<RosterConflictResolution> {
+    const { scope, id } = snapshot;
+    const result = await this.syncTransaction<RosterConflictResolution>(
+      scope,
+      async (tx) => {
+        const collections = tx.objectStore(STORES.COLLECTIONS);
+        const tracking = tx.objectStore(STORES.COLLECTION_TRANSFERS);
+        const key = [scope.accountId!, scope.generation, id];
+        const [local, current] = await Promise.all([
+          req(collections.get(id)) as Promise<depot.StoredCollection | undefined>,
+          req(tracking.get(key)) as Promise<CollectionTransferRecord | undefined>
+        ]);
+        if (
+          !current?.conflict ||
+          JSON.stringify(local ?? null) !== JSON.stringify(snapshot.local) ||
+          JSON.stringify(current) !== JSON.stringify(snapshot.record)
+        )
+          return { kind: 'stale' };
+        if (current.rejection) return { kind: 'anomaly' };
+        if (current.pending) return { kind: 'clarification_required' };
+        if (choice.kind === 'both' && !local) return { kind: 'stale' };
+        const remote = current.conflict;
+        const record: CollectionTransferRecord = {
+          revision: remote.revision,
+          pending: null,
+          blocked: false,
+          ...(current.remote?.revision === remote.revision ? { remote: current.remote } : {})
+        };
+        let copyId: string | null = null;
+        if (choice.kind === 'local') {
+          record.queued = local
+            ? { kind: 'upsert', collection: local }
+            : {
+                kind: 'delete',
+                updatedAt: current.queued?.kind === 'delete' ? current.queued.updatedAt : null
+              };
+        } else {
+          if (choice.kind === 'both' && local) {
+            const now = new Date().toISOString();
+            const copy: depot.StoredCollection = {
+              ...local,
+              id: crypto.randomUUID(),
+              name: choice.copyName,
+              items: local.items.map((item) => ({
+                ...item,
+                id: crypto.randomUUID()
+              })),
+              createdAt: now,
+              updatedAt: now
+            };
+            copyId = copy.id;
+            collections.add(copy);
+            tracking.add(
+              {
+                revision: null,
+                pending: null,
+                blocked: false,
+                queued: { kind: 'upsert', collection: copy }
+              } satisfies CollectionTransferRecord,
+              [scope.accountId!, scope.generation, copy.id]
+            );
+          }
+          if ('collection' in remote) collections.put(remote.collection);
+          else collections.delete(id);
+        }
+        tracking.put(record, key);
+        return { kind: 'resolved', copyId, queued: choice.kind !== 'server' };
+      },
+      signal,
+      [STORES.COLLECTION_TRANSFERS, STORES.COLLECTIONS],
+      undefined,
+      false
+    );
+    if (result.kind === 'resolved') {
+      notifySyncState('collection-refresh', scope);
+      if (result.queued) notifySyncState('local-work', scope);
+    }
+    return result;
   }
 
   async getRosterSync(
@@ -880,11 +1069,14 @@ class OfflineStorage {
     );
   }
 
-  async getRosterSyncProgress(scope: PersonalScope): Promise<RosterSyncProgress> {
+  async getRosterSyncProgress(
+    scope: PersonalScope,
+    kind: 'roster' | 'collection' = 'roster'
+  ): Promise<RosterSyncProgress> {
     return this.syncTransaction(
       scope,
       async (tx) =>
-        (await req(tx.objectStore(STORES.SYNC_CONTROL).get(rosterProgressKey(scope)))) ?? {
+        (await req(tx.objectStore(STORES.SYNC_CONTROL).get(rosterProgressKey(scope, kind)))) ?? {
           ...initialRosterProgress,
           visitedCursors: []
         },
@@ -897,13 +1089,15 @@ class OfflineStorage {
 
   async updateRosterSyncProgress(
     cycle: SyncCycleAuthorization,
-    patch: Partial<RosterSyncProgress>
+    patch: Partial<RosterSyncProgress>,
+    signal = cycle.signal,
+    kind: 'roster' | 'collection' = 'roster'
   ): Promise<void> {
     const disconnect = this.checkRosterSyncCycle(cycle, cycle.scope);
     await this.syncTransaction(
       cycle.scope,
-      (tx, generation) => this.patchRosterProgress(tx, cycle, generation, patch),
-      cycle.signal,
+      (tx, generation) => this.patchRosterProgress(tx, cycle, generation, patch, kind),
+      AbortSignal.any([signal, cycle.signal]),
       [],
       disconnect
     );
@@ -914,10 +1108,11 @@ class OfflineStorage {
     tx: IDBTransaction,
     cycle: SyncCycleAuthorization,
     generation: number,
-    patch: Partial<RosterSyncProgress>
+    patch: Partial<RosterSyncProgress>,
+    kind: 'roster' | 'collection' = 'roster'
   ): Promise<void> {
     const store = tx.objectStore(STORES.SYNC_CONTROL);
-    const key = rosterProgressKey(cycle.scope);
+    const key = rosterProgressKey(cycle.scope, kind);
     const current = await req(store.get(key));
     this.checkRosterSyncCycle(cycle, cycle.scope, generation);
     store.put({ ...initialRosterProgress, ...current, ...patch }, key);
@@ -944,10 +1139,27 @@ class OfflineStorage {
     signal: AbortSignal,
     disconnect?: DisconnectPermit
   ): Promise<string[]> {
+    return this.listQueuedIds(STORES.ROSTER_SYNC, expected, signal, disconnect);
+  }
+
+  async listQueuedCollectionIds(
+    expected: PersonalScope,
+    signal: AbortSignal,
+    disconnect?: DisconnectPermit
+  ): Promise<string[]> {
+    return this.listQueuedIds(STORES.COLLECTION_TRANSFERS, expected, signal, disconnect);
+  }
+
+  private async listQueuedIds(
+    storeName: typeof STORES.ROSTER_SYNC | typeof STORES.COLLECTION_TRANSFERS,
+    expected: PersonalScope,
+    signal: AbortSignal,
+    disconnect?: DisconnectPermit
+  ): Promise<string[]> {
     return this.syncTransaction(
       expected,
       async (tx) => {
-        const store = tx.objectStore(STORES.ROSTER_SYNC);
+        const store = tx.objectStore(storeName);
         return new Promise<string[]>((resolve, reject) => {
           const ids: string[] = [];
           const cursor = store.openCursor();
@@ -959,7 +1171,7 @@ class OfflineStorage {
               return;
             }
             const [account, generation, id] = row.key as [string, number, string];
-            const value = row.value as RosterSyncRecord;
+            const value = row.value as CollectionTransferRecord | RosterSyncRecord;
             if (
               account === expected.accountId &&
               generation === expected.generation &&
@@ -971,7 +1183,7 @@ class OfflineStorage {
         });
       },
       signal,
-      [],
+      storeName === STORES.ROSTER_SYNC ? [] : [storeName],
       disconnect,
       false
     );
@@ -1221,43 +1433,10 @@ class OfflineStorage {
     });
   }
 
-  async hasPendingCollectionTransfers(
-    expected: PersonalScope,
-    signal: AbortSignal,
-    disconnect?: DisconnectPermit
-  ): Promise<boolean> {
-    return this.syncTransaction(
-      expected,
-      async (tx) =>
-        new Promise<boolean>((resolve, reject) => {
-          const cursor = tx.objectStore(STORES.COLLECTION_TRANSFERS).openCursor();
-          cursor.onerror = () => reject(cursor.error);
-          cursor.onsuccess = () => {
-            const row = cursor.result;
-            if (!row) {
-              resolve(false);
-              return;
-            }
-            const [account, generation] = row.key as [string, number, string];
-            if (
-              account === expected.accountId &&
-              generation === expected.generation &&
-              row.value.pending
-            )
-              resolve(true);
-            else row.continue();
-          };
-        }),
-      signal,
-      [STORES.COLLECTION_TRANSFERS],
-      disconnect,
-      false
-    );
-  }
-
   async getCollectionTransfer(
     id: string,
-    expected: PersonalScope
+    expected: PersonalScope,
+    disconnect?: DisconnectPermit
   ): Promise<CollectionTransferRecord | null> {
     return this.syncTransaction(
       expected,
@@ -1267,19 +1446,24 @@ class OfflineStorage {
             .objectStore(STORES.COLLECTION_TRANSFERS)
             .get([expected.accountId!, expected.generation, id])
         )) ?? null,
-      undefined,
-      [STORES.COLLECTION_TRANSFERS]
+      disconnect?.signal,
+      [STORES.COLLECTION_TRANSFERS],
+      disconnect,
+      false
     );
   }
 
   async prepareCollectionTransfer(
     id: string,
     expected: PersonalScope,
-    signal: AbortSignal
+    signal: AbortSignal,
+    cycle?: SyncCycleAuthorization
   ): Promise<CollectionTransferAttempt> {
-    return this.syncTransaction<CollectionTransferAttempt>(
+    const disconnect = cycle && this.checkRosterSyncCycle(cycle, expected);
+    return this.syncTransaction<CollectionTransferAttempt | null>(
       expected,
       async (tx, generation) => {
+        if (cycle) this.checkRosterSyncCycle(cycle, expected, generation);
         const store = tx.objectStore(STORES.COLLECTION_TRANSFERS);
         const key = [expected.accountId!, expected.generation, id];
         const current: CollectionTransferRecord = (await req(store.get(key))) ?? {
@@ -1287,32 +1471,48 @@ class OfflineStorage {
           pending: null,
           blocked: false
         };
-        if (current.blocked) throw new SyncTransferError('conflict');
+        if (current.blocked && !(cycle && current.pending)) throw new SyncTransferError('conflict');
+        if (current.rejection || current.refused) throw new SyncTransferError('stale_base');
         let body = current.pending?.body;
         if (!body) {
-          const collection = await req(tx.objectStore(STORES.COLLECTIONS).get(id));
-          if (!collection) throw new SyncTransferError('storage');
-          body = JSON.stringify(
-            parseCollectionBackupRequest({
-              schemaVersion: 1,
-              kind: 'collection',
-              edition: 'wh40k11ed',
-              operationId: crypto.randomUUID(),
-              expectedRevision: current.revision,
-              collection: toSyncStoredCollection(collection)
-            })
-          );
+          const change = current.queued;
+          const collection =
+            change?.kind === 'delete'
+              ? null
+              : (change?.collection ?? (await req(tx.objectStore(STORES.COLLECTIONS).get(id))));
+          if (!change && (cycle || !collection)) throw new SyncTransferError('stale_base');
+          try {
+            body = JSON.stringify(
+              parseCollectionWriteRequest({
+                schemaVersion: 1,
+                kind: 'collection',
+                edition: 'wh40k11ed',
+                operationId: crypto.randomUUID(),
+                expectedRevision: current.revision,
+                ...(change?.kind === 'delete'
+                  ? { id, deleted: true, updatedAt: change.updatedAt }
+                  : { collection: toSyncStoredCollection(collection!) })
+              })
+            );
+            if (new TextEncoder().encode(body).byteLength > 262144) throw new Error('too_large');
+          } catch {
+            if (!change) throw new SyncTransferError('stale_base');
+            store.put({ ...current, refused: true }, key);
+            return null;
+          }
         }
         if (new TextEncoder().encode(body).byteLength > 262144)
           throw new SyncTransferError('storage');
-        const request = parseCollectionBackupRequest(JSON.parse(body));
+        const request = parseCollectionWriteRequest(JSON.parse(body));
         if (
-          request.collection.id !== id ||
+          ('collection' in request ? request.collection.id : request.id) !== id ||
           request.expectedRevision !== current.revision ||
           (current.pending && current.pending.operationId !== request.operationId)
         )
           throw new SyncTransferError('stale_base');
-        store.put({ ...current, pending: { operationId: request.operationId, body } }, key);
+        const pending = { operationId: request.operationId, body };
+        if (!current.pending) delete current.queued;
+        store.put({ ...current, pending }, key);
         return {
           kind: 'collection-write',
           scope: expected,
@@ -1323,9 +1523,11 @@ class OfflineStorage {
         };
       },
       signal,
-      [STORES.COLLECTIONS, STORES.COLLECTION_TRANSFERS]
+      [STORES.COLLECTIONS, STORES.COLLECTION_TRANSFERS],
+      disconnect
     ).then((attempt) => {
       notifySyncState();
+      if (!attempt) throw new SyncTransferError('stale_base');
       return attempt;
     });
   }
@@ -1333,15 +1535,18 @@ class OfflineStorage {
   async settleCollectionTransfer(
     attempt: CollectionTransferAttempt,
     result: CollectionTransferSettlement,
-    signal: AbortSignal
+    signal: AbortSignal,
+    cycle?: SyncCycleAuthorization
   ): Promise<void> {
+    const disconnect = cycle && this.checkRosterSyncCycle(cycle, attempt.scope);
     signal.throwIfAborted();
     return this.syncTransaction(
       attempt.scope,
       async (tx, generation) => {
         const store = tx.objectStore(STORES.COLLECTION_TRANSFERS);
         const key = [attempt.scope.accountId!, attempt.scope.generation, attempt.id];
-        const current: SyncTransferRecord | undefined = await req(store.get(key));
+        if (cycle) this.checkRosterSyncCycle(cycle, attempt.scope, generation);
+        const current: CollectionTransferRecord | undefined = await req(store.get(key));
         if (
           attempt.kind !== 'collection-write' ||
           generation !== attempt.transferGeneration ||
@@ -1351,17 +1556,48 @@ class OfflineStorage {
           throw new SyncTransferError('scope');
         if (result.kind === 'confirmed' && result.revision !== attempt.operationId)
           throw new SyncTransferError('stale_base');
-        store.put(
-          {
-            revision: result.kind === 'confirmed' ? result.revision : current.revision,
-            pending: null,
-            blocked: result.kind === 'conflict'
-          },
-          key
-        );
+        if (result.kind === 'operation_reused') {
+          store.put({ ...current, rejection: 'operation_reused' }, key);
+          return;
+        }
+        const request = parseCollectionWriteRequest(JSON.parse(attempt.body));
+        const change: CollectionSyncChange =
+          'collection' in request
+            ? { kind: 'upsert', collection: request.collection }
+            : { kind: 'delete', updatedAt: request.updatedAt };
+        if (result.kind === 'conflict') {
+          const { remote } = result;
+          store.put(
+            {
+              ...current,
+              blocked: true,
+              ...(remote
+                ? { conflict: remote, pending: null, queued: current.queued ?? change }
+                : {})
+            },
+            key
+          );
+          return;
+        }
+        const next = { ...current, pending: null };
+        if (result.kind === 'confirmed') {
+          next.revision = result.revision;
+          if (next.conflict?.revision === result.revision) delete next.conflict;
+          next.blocked = !!next.conflict;
+          if (next.remote?.revision !== result.revision) delete next.remote;
+          if (cycle)
+            await this.patchRosterProgress(tx, cycle, generation, { lastExchangeAt: Date.now() });
+        } else if (!next.queued) {
+          next.queued = change;
+          next.refused = true;
+        } else if (current.revision === null && next.queued.kind === 'delete') {
+          delete next.queued;
+        }
+        store.put(next, key);
       },
       signal,
-      [STORES.COLLECTION_TRANSFERS]
+      [STORES.COLLECTION_TRANSFERS],
+      disconnect
     ).then(() => {
       notifySyncState();
     });
@@ -1437,16 +1673,56 @@ class OfflineStorage {
     }
   }
 
-  async saveCollection(collection: depot.Collection, expected: PersonalScope): Promise<void> {
-    return this.writePersonal(STORES.COLLECTIONS, expected, (store) => {
-      store.put(stampTimestamps(toStoredCollection(normalizeCollection(collection))));
-    });
+  async saveCollection(
+    collection: depot.Collection,
+    expected: PersonalScope,
+    editor?: depot.StoredCollection
+  ): Promise<void> {
+    const stored = stampTimestamps(toStoredCollection(normalizeCollection(collection)));
+    await this.writeCollection(stored.id, expected, { kind: 'upsert', collection: stored }, editor);
   }
 
   async deleteCollection(id: string, expected: PersonalScope): Promise<void> {
-    return this.writePersonal(STORES.COLLECTIONS, expected, (store) => {
-      store.delete(id);
+    await this.writeCollection(id, expected, {
+      kind: 'delete',
+      updatedAt: new Date().toISOString()
     });
+  }
+
+  private async writeCollection(
+    id: string,
+    expected: PersonalScope,
+    change: CollectionSyncChange,
+    editor?: depot.StoredCollection
+  ): Promise<void> {
+    const queued = await this.personalTransaction<boolean>(
+      [STORES.COLLECTIONS, STORES.COLLECTION_TRANSFERS],
+      async (tx, state, done) => {
+        if (!samePersonalScope(state, expected)) throw new Error('Obsolete personal scope');
+        const collections = tx.objectStore(STORES.COLLECTIONS);
+        if (editor && JSON.stringify(await req(collections.get(id))) !== JSON.stringify(editor))
+          throw new Error('Obsolete collection editor');
+        if (change.kind === 'upsert') collections.put(change.collection);
+        else collections.delete(id);
+        if (!state.accountId) return done(false);
+        const store = tx.objectStore(STORES.COLLECTION_TRANSFERS);
+        const key = [state.accountId, state.generation, id];
+        const current: CollectionTransferRecord = (await req(store.get(key))) ?? {
+          revision: null,
+          pending: null,
+          blocked: false
+        };
+        if (change.kind === 'delete' && !current.pending && !current.revision && !current.blocked) {
+          store.delete(key);
+          return done(false);
+        }
+        delete current.refused;
+        store.put({ ...current, queued: change }, key);
+        done(true);
+      }
+    );
+    notifySyncState('collection-refresh', expected);
+    if (queued) notifySyncState('local-work', expected);
   }
 
   async getAllCachedFactions(): Promise<CachedFaction[]> {

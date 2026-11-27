@@ -26,12 +26,14 @@ const CollectionUnitEditForm: React.FC<{
   unit: depot.CollectionUnit;
   save: (collection: depot.Collection) => Promise<void>;
 }> = ({ collection, unit, save }) => {
-  const { t } = useTranslation(['collections', 'rosters']);
+  const { t } = useTranslation(['collections', 'rosters', 'common']);
   const stateOptions = COLLECTION_UNIT_STATES.map((value) => ({
     value,
     label: t(COLLECTION_STATE_META[value].labelKey)
   }));
   const navigate = useNavigate();
+  const [editor] = useState(() => ({ collection, save }));
+  const [saveFailed, setSaveFailed] = useState(false);
   const [state, setState] = useState<depot.CollectionUnitState>(unit.state ?? 'sprue');
   const stateMeta = COLLECTION_STATE_META[state] ?? COLLECTION_STATE_META.sprue;
   const unitHash = `#collection-unit-${unit.id}`;
@@ -41,22 +43,26 @@ const CollectionUnitEditForm: React.FC<{
     selectedWargearAbilities,
     selectedModelCost
   }: UnitEditSelection) => {
-    await save({
-      ...collection,
-      items: collection.items.map((item) =>
-        item.id === unit.id
-          ? {
-              ...item,
-              selectedWargear,
-              selectedWargearAbilities,
-              modelCost: selectedModelCost ?? item.modelCost,
-              state
-            }
-          : item
-      )
-    });
+    try {
+      await editor.save({
+        ...editor.collection,
+        items: editor.collection.items.map((item) =>
+          item.id === unit.id
+            ? {
+                ...item,
+                selectedWargear,
+                selectedWargearAbilities,
+                modelCost: selectedModelCost ?? item.modelCost,
+                state
+              }
+            : item
+        )
+      });
 
-    navigate(`/collections/${collection.id}${unitHash}`);
+      navigate(`/collections/${collection.id}${unitHash}`);
+    } catch {
+      setSaveFailed(true);
+    }
   };
 
   return (
@@ -88,6 +94,13 @@ const CollectionUnitEditForm: React.FC<{
             </Tag>
           </div>
         </Card>
+      }
+      afterGrid={
+        saveFailed ? (
+          <Alert variant="error" role="alert" title={t('error.label', { ns: 'common' })}>
+            {t('notifications.saveError')}
+          </Alert>
+        ) : undefined
       }
       onSave={handleSave}
     />

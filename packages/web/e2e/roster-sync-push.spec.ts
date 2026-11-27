@@ -262,7 +262,7 @@ test('freezes deletion bytes, preserves recreation on refusal and excludes colle
         sameBytes: attempt.body === replay.body && body === replay.body,
         after,
         ids: await s.listQueuedRosterIds(scope, signal),
-        legacy: await s.hasPendingCollectionTransfers(scope, signal)
+        collectionIds: await s.listQueuedCollectionIds(scope, signal)
       };
     },
     { storagePath, roster, scope }
@@ -271,7 +271,7 @@ test('freezes deletion bytes, preserves recreation on refusal and excludes colle
   expect(result.after.pending).toBeNull();
   expect(result.after.queued).toMatchObject({ kind: 'upsert', roster: { name: 'Recreated' } });
   expect(result.ids).toEqual(['a']);
-  expect(result.legacy).toBe(true);
+  expect(result.collectionIds).toEqual(['a', 'collection-only']);
 });
 
 test('retains exactly five cycles across reconnect and enforces the interval at UTC midnight', async ({

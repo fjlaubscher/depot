@@ -9,6 +9,12 @@ test.describe('Roster from Collection', () => {
   });
 
   test('creates a roster prefilled from a collection', async ({ page }) => {
+    await page.goto('/data/index.json');
+    await page.evaluate(async () => {
+      const path = '/src/data/personal-session.ts';
+      const { changePersonalAccount } = await import(path);
+      await changePersonalAccount('roster-from-collection-test', 'google');
+    });
     await page.goto('/collections');
     await page.getByTestId('create-collection-button').click();
 
@@ -52,6 +58,17 @@ test.describe('Roster from Collection', () => {
     const unitCards = page.getByTestId('collection-unit-card');
     await expect(unitCards).toHaveCount(2);
 
+    const collectionTransfer = () =>
+      page.evaluate(async (collectionId) => {
+        const path = '/src/data/offline-storage.ts';
+        const { offlineStorage } = await import(path);
+        return offlineStorage.getCollectionTransfer(
+          collectionId,
+          await offlineStorage.getPersonalState()
+        );
+      }, collectionUrl.split('/').at(-1));
+    const before = await collectionTransfer();
+
     await page.getByTestId('create-roster-from-collection-button').click();
     await expect(page).toHaveURL(`${collectionUrl}/new-roster`);
 
@@ -81,5 +98,23 @@ test.describe('Roster from Collection', () => {
 
     await expect(page.getByTestId('roster-unit-card-leman-russ-commander')).toBeVisible();
     await expect(page.getByTestId('roster-unit-card-cadian-heavy-weapons-squad')).toBeVisible();
+    const queued = await page.evaluate(async () => {
+      const path = '/src/data/offline-storage.ts';
+      const { offlineStorage } = await import(path);
+      const scope = await offlineStorage.getPersonalState();
+      const signal = new AbortController().signal;
+      const [id, extra] = await offlineStorage.listQueuedRosterIds(scope, signal);
+      return {
+        id,
+        extra,
+        collections: await offlineStorage.listQueuedCollectionIds(scope, signal),
+        collectionId: (await offlineStorage.getRosterStrict(id))?.collectionId
+      };
+    });
+    expect(queued.id).toBeTruthy();
+    expect(queued.extra).toBeUndefined();
+    expect(queued.collections).toEqual([queued.collectionId]);
+    expect(await collectionTransfer()).toEqual(before);
+    expect(queued.collectionId).toBe(collectionUrl.split('/').at(-1));
   });
 });

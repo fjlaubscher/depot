@@ -1,8 +1,5 @@
-import type { SyncIdentity, CollectionBackupRequest } from '@depot/core';
-import {
-  parseCollectionBackupRequest,
-  parseCollectionBackupDocument
-} from '@depot/core/utils/sync';
+import type { SyncIdentity, CollectionWriteRequest } from '@depot/core';
+import { parseCollectionWriteRequest, parseCollectionRemoteState } from '@depot/core/utils/sync';
 import type { S3Store } from './s3.js';
 
 import { reply } from './roster-backup.js';
@@ -25,7 +22,7 @@ export async function handleCollectionBackup(
     await request.body?.cancel();
     return error('too_large', 413);
   }
-  let input: CollectionBackupRequest;
+  let input: CollectionWriteRequest;
   const reader = request.body?.getReader();
   if (!reader) return error('invalid_request', 400);
   try {
@@ -42,8 +39,9 @@ export async function handleCollectionBackup(
       }
       body += decoder.decode(chunk.value, { stream: true });
     }
-    input = parseCollectionBackupRequest(JSON.parse(body + decoder.decode()));
-    if (input.collection.id !== id) return error('invalid_request', 400);
+    input = parseCollectionWriteRequest(JSON.parse(body + decoder.decode()));
+    if (('collection' in input ? input.collection.id : input.id) !== id)
+      return error('invalid_request', 400);
   } catch {
     return error('invalid_request', 400);
   } finally {
@@ -52,14 +50,17 @@ export async function handleCollectionBackup(
   try {
     const key = `accounts/${identity.accountId}/collections/${id}.json`;
     const object = await store.get(key, request.signal);
-    const current = object ? parseCollectionBackupDocument(JSON.parse(object.body)) : null;
-    if (current && current.collection.id !== id) return error('unavailable', 503);
-    const document = parseCollectionBackupDocument({
+    const current = object ? parseCollectionRemoteState(JSON.parse(object.body)) : null;
+    if (current && ('collection' in current ? current.collection.id : current.id) !== id)
+      return error('unavailable', 503);
+    const document = parseCollectionRemoteState({
       schemaVersion: 1,
       kind: 'collection',
       edition: 'wh40k11ed',
       revision: input.operationId,
-      collection: input.collection
+      ...('collection' in input
+        ? { collection: input.collection }
+        : { id: input.id, deleted: true, updatedAt: input.updatedAt })
     });
     const ack = () =>
       reply({ id, operationId: input.operationId, revision: input.operationId }, 200);

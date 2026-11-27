@@ -51,9 +51,9 @@ async function controlAuth(context: BrowserContext) {
           await offlineStorage.setSyncEnabled(false);
         }
         export async function disconnect() {
-          const { pushQueuedRosters } = await import('/src/data/sync/roster-write.ts');
+          const { pushQueuedDocuments } = await import('/src/data/sync/roster-sync-run.ts');
           await changePersonalAccount(null, undefined, undefined, async (permit) => {
-            await pushQueuedRosters(permit.scope, permit.signal, permit);
+            await pushQueuedDocuments(permit.scope, permit.signal, permit);
           });
           publish({ status: 'disabled', enabled: false, identity: null });
         }
@@ -62,6 +62,7 @@ async function controlAuth(context: BrowserContext) {
           if (state.identity?.accountId !== cycle.scope.accountId) throw Error('connection_required');
           return work({
             signal,
+            listCollections: () => Promise.resolve(Response.json({ ids: [], nextCursor: null })),
             listRosters: cursor => fetch('/api/sync/rosters' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), { signal }),
             getRoster: id => fetch('/api/sync/rosters/' + id, { signal }),
             putRoster: (id, body) => fetch('/api/sync/rosters/' + id, { method: 'PUT', body, signal }),

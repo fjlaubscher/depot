@@ -418,10 +418,13 @@ export async function pushRostersInCycle(
           const body = await bodyFor(id, record);
           signal.throwIfAborted();
           const status = await send(id, record, body, cycle, disconnect, signal);
-          if (status === 'connection_required' || status === 'uncertain') {
-            result.stop =
-              status === 'connection_required' ? status : navigator.onLine ? 'retry' : 'offline';
+          if (status === 'connection_required' || !navigator.onLine) {
+            result.stop = navigator.onLine ? 'connection_required' : 'offline';
             return result;
+          }
+          if (status === 'uncertain') {
+            retry = true;
+            break;
           }
           if (status !== 'confirmed') {
             result.stop = 'partial';

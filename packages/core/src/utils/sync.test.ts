@@ -3,6 +3,8 @@ import type { StoredRoster } from '../types/depot.js';
 import {
   parseCollectionBackupRequest,
   parseCollectionBackupDocument,
+  parseCollectionRemoteState,
+  parseCollectionWriteRequest,
   toSyncStoredCollection,
   parseCollectionListPage,
   parseSyncEtag,
@@ -311,10 +313,10 @@ it('validates_collections_without_array_count_limits', () => {
   expect(() => parseCollectionListPage({ ids: ['c', 'c'], nextCursor: null })).toThrow();
 });
 
-it('accepts optional roster validators without enriching collections', () => {
+it('accepts optional validators for both document kinds', () => {
   const page = { ids: ['list'], nextCursor: null, etags: { list: '"opaque"' } };
   expect(parseRosterListPage(page)).toEqual(page);
-  expect(() => parseCollectionListPage(page)).toThrow();
+  expect(parseCollectionListPage(page)).toEqual(page);
   expect(() => parseRosterListPage({ ...page, etags: { other: '"a"' } })).toThrow();
   expect(() =>
     parseRosterListPage({ ids: Array.from({ length: 21 }, (_, i) => `r${i}`), nextCursor: null })
@@ -343,4 +345,22 @@ it('classifies reception by revision and local intent only', () => {
   expect(classifyRosterReception({ ...input, baseRevision: null, localExists: false })).toBe(
     'unbased'
   );
+});
+
+it('accepts collection markers without an old payload', () => {
+  const marker = {
+    schemaVersion: 1,
+    kind: 'collection',
+    edition: 'wh40k11ed',
+    id: 'c',
+    updatedAt: null,
+    deleted: true
+  };
+  const request = { ...marker, operationId, expectedRevision: null };
+  const remote = { ...marker, revision: operationId };
+  expect(parseCollectionWriteRequest(request)).toEqual(request);
+  expect(parseCollectionRemoteState(remote)).toEqual(remote);
+  expect(() => parseCollectionWriteRequest({ ...request, kind: 'roster' })).toThrow();
+  expect(() => parseCollectionRemoteState({ ...remote, collection })).toThrow();
+  expect(() => parseCollectionRemoteState({ ...remote, updatedAt: undefined })).toThrow();
 });

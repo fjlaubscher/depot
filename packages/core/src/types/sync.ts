@@ -73,6 +73,14 @@ export type CollectionBackupDocument = {
   revision: string;
   collection: SyncStoredCollection;
 };
+export type CollectionDeletionRequest = Omit<RosterDeletionRequest, 'kind'> & {
+  kind: 'collection';
+};
+export type CollectionDeletionDocument = Omit<RosterDeletionDocument, 'kind'> & {
+  kind: 'collection';
+};
+export type CollectionWriteRequest = CollectionBackupRequest | CollectionDeletionRequest;
+export type CollectionRemoteState = CollectionBackupDocument | CollectionDeletionDocument;
 export type CollectionBackupAck = { id: string; operationId: string; revision: string };
 export type CollectionBackupErrorCode =
   | 'invalid_request'
@@ -82,7 +90,7 @@ export type CollectionBackupErrorCode =
   | 'revision_conflict'
   | 'too_large'
   | 'unavailable';
-export type CollectionListPage = { ids: string[]; nextCursor: string | null };
+export type CollectionListPage = RosterListPage;
 export type CollectionReadErrorCode =
   | 'invalid_request'
   | 'unauthorized'

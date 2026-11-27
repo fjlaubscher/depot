@@ -40,7 +40,9 @@ vi.mock('../offline-storage', () => ({
     getSyncAvailability: m.availability,
     getRosterSyncProgress: m.progress,
     listQueuedRosterIds: m.queued,
-    getRosterConflicts: m.conflicts
+    getRosterConflicts: m.conflicts,
+    listQueuedCollectionIds: async () => [],
+    getCollectionConflicts: async () => []
   }
 }));
 vi.mock('./roster-sync-run', () => ({ runRosterSyncCycle: m.run }));

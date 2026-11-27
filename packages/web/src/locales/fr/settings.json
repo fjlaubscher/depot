@@ -87,7 +87,7 @@
       "offline": "Hors ligne",
       "waiting": "En attente",
       "syncing": "Synchronisation en cours",
-      "error": "Échec de la synchronisation des listes",
+      "error": "Échec de la synchronisation",
       "conflict": "Conflits à résoudre",
       "synced": "Synchronisé",
       "idle": "Prêt à synchroniser"

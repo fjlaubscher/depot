@@ -1,4 +1,12 @@
 {
+  "conflicts": {
+    "message": "Some collections have changes that conflict with the server. Your local work is preserved.",
+    "units": "Units",
+    "deleted": "Collection deleted",
+    "serverConsequence": "The received version replaces the original collection. If the server version was deleted, this device removes its copy.",
+    "localConsequence": "Keep this collection and queue it for synchronization against the server version shown.",
+    "deleteConsequence": "Keep the local deletion and queue deletion of the received server version."
+  },
   "states": {
     "sprue": "Sprue",
     "built": "Assembled",
@@ -70,6 +78,7 @@
     "add": "Add"
   },
   "notifications": {
+    "saveError": "Unable to save this change. Reopen the collection to load its current version.",
     "deleted": "Collection deleted",
     "deletedMessage": "Entry deleted successfully.",
     "deleteFailed": "Delete failed",
