@@ -1,17 +1,71 @@
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode
+} from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Button, Loader } from '@/components/ui';
+import { Alert, Button, Loader } from '@/components/ui';
+import { offlineStorage, samePersonalScope, type PersonalScope } from '@/data/offline-storage';
 import {
   getPersonalSession,
+  subscribeSyncState,
   subscribePersonalSession,
   initializePersonalSession
 } from '@/data/personal-session';
 
-export const usePersonalSession = () =>
-  useSyncExternalStore(subscribePersonalSession, getPersonalSession);
+const ReconciledScope = createContext<PersonalScope | null>(null);
+const useSession = () => useSyncExternalStore(subscribePersonalSession, getPersonalSession);
+
+export function usePersonalSession() {
+  const session = useSession();
+  const reconciled = useContext(ReconciledScope);
+  return {
+    ...session,
+    canEditDocuments:
+      session.status === 'ready' &&
+      (!session.scope?.accountId || (!!reconciled && samePersonalScope(reconciled, session.scope)))
+  };
+}
+
+export function DocumentEditingPaused() {
+  const { t } = useTranslation('settings');
+  return (
+    <Alert variant="info" title={t('reconciliation.editingTitle')}>
+      {t('reconciliation.editingPaused')}
+    </Alert>
+  );
+}
+
 export function PersonalProvider({ children }: { children: ReactNode }) {
-  const session = usePersonalSession();
+  const session = useSession();
+  const scope = session.scope;
+  const [reconciled, setReconciled] = useState<PersonalScope | null>(null);
+  useEffect(() => {
+    if (!scope?.accountId || session.status !== 'ready') return;
+    let read = 0;
+    const refresh = () => {
+      const current = ++read;
+      void offlineStorage.getReconciliationPhase(scope).then(
+        (phase) => {
+          if (current === read) setReconciled(phase === 'complete' ? scope : null);
+        },
+        () => {
+          if (current === read) setReconciled(null);
+        }
+      );
+    };
+    const unsubscribe = subscribeSyncState(refresh);
+    refresh();
+    return () => {
+      read++;
+      unsubscribe();
+    };
+  }, [scope, session.status]);
   const { t } = useTranslation('settings');
   const initialize = () => {
     void initializePersonalSession().catch(() => {});
@@ -26,7 +80,9 @@ export function PersonalProvider({ children }: { children: ReactNode }) {
           <Button onClick={initialize}>{t('sync.retry')}</Button>
         </div>
       )}
-      {session.scope && children}
+      {session.scope && (
+        <ReconciledScope.Provider value={reconciled}>{children}</ReconciledScope.Provider>
+      )}
     </>
   );
 }

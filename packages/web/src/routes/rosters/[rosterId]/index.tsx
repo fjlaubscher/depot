@@ -1,4 +1,4 @@
-import { usePersonalSession } from '@/contexts/personal/context';
+import { DocumentEditingPaused, usePersonalSession } from '@/contexts/personal/context';
 import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import { useMemo, useState } from 'react';
 import type { FC } from 'react';
@@ -35,7 +35,7 @@ import StratagemsTab from './_components/stratagems-tab';
 import { useScrollToHash } from '@/hooks/use-scroll-to-hash';
 
 const RosterView: FC = () => {
-  const { scope } = usePersonalSession();
+  const { scope, canEditDocuments } = usePersonalSession();
   const { t } = useTranslation('common');
   const { t: rosterT, i18n } = useTranslation('rosters');
   const { state: roster, setRoster } = useRoster();
@@ -221,6 +221,7 @@ const RosterView: FC = () => {
           icon: <Pencil size={16} />,
           onClick: () => navigate(`/rosters/${roster.id}/edit`),
           ariaLabel: rosterT('pages.editUnits'),
+          disabled: !canEditDocuments,
           'data-testid': 'manage-units-button'
         },
         {
@@ -245,6 +246,7 @@ const RosterView: FC = () => {
       }
     >
       <div className="flex flex-col gap-3">
+        {!canEditDocuments && <DocumentEditingPaused />}
         <div className="surface-card p-3">
           <RosterHeader roster={roster} />
         </div>
@@ -256,7 +258,7 @@ const RosterView: FC = () => {
               <Button
                 variant="secondary"
                 onClick={() => void handleRefreshRosterData()}
-                disabled={refreshingRoster}
+                disabled={refreshingRoster || !canEditDocuments}
                 data-testid="refresh-roster-data"
                 className="inline-flex items-center gap-2"
               >

@@ -156,6 +156,8 @@ it('keeps conflict actions available during a cycle', async () => {
   try {
     read.mockReturnValue({
       status: 'syncing',
+      reconciliation: 'complete',
+      initialConflictCount: 0,
       remaining: 4,
       nextAllowedAt: null,
       retryAt: null,

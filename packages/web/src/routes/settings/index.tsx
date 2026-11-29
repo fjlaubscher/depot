@@ -13,6 +13,7 @@ import AppVersion from '@/components/shared/app-version';
 import DataVersion from '@/components/shared/data-version';
 import SettingToggleItem from './_components/setting-toggle-item';
 import StorageUsage from './_components/storage-usage';
+import InitialConflicts from './_components/initial-conflicts';
 import ThemePicker from './_components/theme-picker';
 import GoogleSignIn from './_components/google-sign-in';
 import { authProvider } from '@/auth';
@@ -183,6 +184,7 @@ const Settings = () => {
             </p>
             <p className="text-sm text-subtle">{t('sync.local')}</p>
             <RosterSyncStatus showAvailability />
+            <InitialConflicts key={personal.scope?.generation} scope={personal.scope} />
             {auth.status === 'disabled' && !personal.scope?.accountId && (
               <p className="text-sm text-subtle">{t('sync.kept')}</p>
             )}

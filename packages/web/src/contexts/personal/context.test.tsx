@@ -2,10 +2,12 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { useState } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { PersonalProvider, PersonalBoundary } from './context';
+import { PersonalProvider, PersonalBoundary, usePersonalSession } from './context';
 const runtime = vi.hoisted(() => ({
   snapshot: { status: 'ready', scope: { accountId: null, generation: 0 }, error: null } as any,
   listeners: new Set<() => void>(),
+  syncListeners: new Set<() => void>(),
+  phase: vi.fn(),
   initialize: vi.fn()
 }));
 vi.mock('@/data/personal-session', () => ({
@@ -14,7 +16,16 @@ vi.mock('@/data/personal-session', () => ({
     runtime.listeners.add(fn);
     return () => runtime.listeners.delete(fn);
   },
+  subscribeSyncState: (fn: () => void) => {
+    runtime.syncListeners.add(fn);
+    return () => runtime.syncListeners.delete(fn);
+  },
   initializePersonalSession: runtime.initialize
+}));
+vi.mock('@/data/offline-storage', () => ({
+  offlineStorage: { getReconciliationPhase: runtime.phase },
+  samePersonalScope: (a: { accountId: string; generation: number }, b: typeof a) =>
+    a.accountId === b.accountId && a.generation === b.generation
 }));
 const change = async (next: object) =>
   act(async () => {
@@ -24,10 +35,12 @@ const change = async (next: object) =>
 function Editor() {
   const [text, setText] = useState('draft');
   const location = useLocation();
+  const { canEditDocuments } = usePersonalSession();
   return (
     <>
       <input aria-label="draft" value={text} onChange={(e) => setText(e.target.value)} />
       <p>{location.pathname}</p>
+      <p>{canEditDocuments ? 'Editable' : 'Read only'}</p>
     </>
   );
 }
@@ -44,6 +57,7 @@ const mount = () =>
 beforeEach(() => {
   runtime.snapshot = { status: 'ready', scope: { accountId: null, generation: 0 }, error: null };
   runtime.initialize.mockResolvedValue(undefined);
+  runtime.phase.mockResolvedValue('inventory');
 });
 it('keeps editors mounted and inert during pause and storage errors', async () => {
   mount();
@@ -70,4 +84,13 @@ it('does not expose anonymous editing when initial storage loading fails', async
   mount();
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent('Close other Muster tabs');
+});
+
+it('restores editing after receiving the durable completion from another tab', async () => {
+  mount();
+  await change({ scope: { accountId: 'a', generation: 1 } });
+  expect(screen.getByText('Read only')).toBeInTheDocument();
+  runtime.phase.mockResolvedValue('complete');
+  await act(async () => runtime.syncListeners.forEach((listener) => listener()));
+  expect(screen.getByText('Editable')).toBeInTheDocument();
 });

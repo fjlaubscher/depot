@@ -37,6 +37,8 @@ const initialize = async (page: Page) => {
     const initial = await s.getPersonalState();
     await s.beginPersonalTransition(initial, 'attach');
     const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+    const syncFixtures = '/e2e/sync-fixtures.ts';
+    await (await import(syncFixtures)).markReconciled(scope);
     const { transferGeneration } = await s.getSyncAvailability(scope, Date.now());
     return { kind: 'read' as const, scope, transferGeneration };
   }, path);
@@ -279,6 +281,8 @@ test('a collection deletion rejects a stale editor in another tab', async ({ pag
     const initial = await storage.getPersonalState();
     await storage.beginPersonalTransition(initial, 'attach');
     const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+    const syncFixtures = '/e2e/sync-fixtures.ts';
+    await (await import(syncFixtures)).markReconciled(scope);
     const signal = new AbortController().signal;
     const { transferGeneration } = await storage.getSyncAvailability(scope, Date.now());
     const remote = {
@@ -346,6 +350,8 @@ test('resolves a collection conflict at most once', async ({ page, context }) =>
     const initial = await storage.getPersonalState();
     await storage.beginPersonalTransition(initial, 'attach');
     const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+    const syncFixtures = '/e2e/sync-fixtures.ts';
+    await (await import(syncFixtures)).markReconciled(scope);
     const signal = new AbortController().signal;
     const cycle = await storage.beginRosterSyncCycle(scope, Date.now(), signal);
     const local = { id: 'c', name: 'Local', factionId: 'SM', items: [], points: { current: 0 } };
@@ -399,6 +405,8 @@ test('keeps the local version conditional on the revision displayed', async ({ p
     const initial = await storage.getPersonalState();
     await storage.beginPersonalTransition(initial, 'attach');
     const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+    const syncFixtures = '/e2e/sync-fixtures.ts';
+    await (await import(syncFixtures)).markReconciled(scope);
     const signal = new AbortController().signal;
     const cycle = await storage.beginRosterSyncCycle(scope, Date.now(), signal);
     const collection = {

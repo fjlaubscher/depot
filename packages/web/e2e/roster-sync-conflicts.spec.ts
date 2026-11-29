@@ -51,6 +51,8 @@ async function initialize(page: Page) {
       const initial = await s.getPersonalState();
       await s.beginPersonalTransition(initial, 'attach');
       const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled(scope);
       const { initializePersonalSession } = await import(runtimePath);
       await initializePersonalSession();
       return scope;

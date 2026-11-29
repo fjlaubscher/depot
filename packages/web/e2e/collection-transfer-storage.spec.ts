@@ -58,6 +58,8 @@ test('upgrades_v13_without_data_loss_and_snapshots_pending_attempts', async ({ p
     const { offlineStorage: s } = await import(path);
     const scope = { accountId: 'a', generation: 1 };
     if ((await s.getCollectionTransfer('c', scope)) !== null) throw Error('unexpected transfer');
+    const syncFixtures = '/e2e/sync-fixtures.ts';
+    await (await import(syncFixtures)).markReconciled(scope);
     return s.prepareCollectionTransfer('c', scope, new AbortController().signal);
   }, path);
   expect(JSON.parse(first.body).collection).toEqual(collection);
@@ -226,6 +228,8 @@ test('refuses_invalid_missing_and_uncertain_snapshots_and_rolls_back_preparation
       const initial = await s.getPersonalState();
       await s.beginPersonalTransition(initial, 'attach');
       const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled(scope);
       const signal = new AbortController().signal;
       const db = await new Promise<IDBDatabase>((resolve) => {
         const r = indexedDB.open('depot-offline');

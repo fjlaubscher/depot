@@ -73,19 +73,21 @@ async function attach(page: Page) {
   await page.evaluate(async (path) => {
     const { changePersonalAccount } = await import(path);
     await changePersonalAccount('test-account', 'google');
+    const syncFixtures = '/e2e/sync-fixtures.ts';
+    await (await import(syncFixtures)).markReconciled();
   }, sessionPath);
 }
 
-const cycle = (page: Page, reconciled = true) =>
+const cycle = (page: Page) =>
   page.evaluate(
-    async ({ cyclePath, sessionPath, reconciled }) => {
+    async ({ cyclePath, sessionPath }) => {
       const { initializePersonalSession, getPersonalSession } = await import(sessionPath);
       const { runRosterSyncCycle } = await import(cyclePath);
       await initializePersonalSession();
       const { scope } = getPersonalSession();
-      return runRosterSyncCycle(scope, reconciled ? scope : null, new AbortController().signal);
+      return runRosterSyncCycle(scope, new AbortController().signal);
     },
-    { cyclePath, sessionPath, reconciled }
+    { cyclePath, sessionPath }
   );
 
 const read = (page: Page) =>
@@ -177,7 +179,7 @@ test('sends an offline edit after reload and confirms a lost PUT before deleting
     await page.clock.setFixedTime(start + interval);
     await save(page, 'parade-ready');
     loseResponse = true;
-    expect(await cycle(page, false)).toBe('retry');
+    expect(await cycle(page)).toBe('retry');
     await page.evaluate(async (path) => {
       const { offlineStorage } = await import(path);
       await offlineStorage.deleteCollection('c', await offlineStorage.getPersonalState());
@@ -186,8 +188,9 @@ test('sends an offline edit after reload and confirms a lost PUT before deleting
     loseResponse = false;
     const readsBefore = reads;
     await page.clock.setFixedTime(start + 2 * interval);
-    await cycle(page, false);
-    expect(reads - readsBefore).toBe(1);
+    await cycle(page);
+    // The cycle confirms the lost PUT, then discovers the deletion it just sent.
+    expect(reads - readsBefore).toBe(2);
     expect(writes).toHaveLength(3);
     expect(writes[2]).toMatchObject({
       id: 'c',

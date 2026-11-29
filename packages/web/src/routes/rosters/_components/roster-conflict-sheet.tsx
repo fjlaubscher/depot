@@ -11,7 +11,7 @@ import { useToast } from '@/contexts/toast/context';
 import useRosters from '@/hooks/use-rosters';
 import { Alert, Button, Loader, Sheet } from '@/components/ui';
 
-function Summary({
+export function RosterConflictSummary({
   roster,
   updatedAt,
   id,
@@ -204,7 +204,7 @@ export function RosterConflictSheet({ id, onClose }: { id: string | null; onClos
         {snapshot && remote && (
           <>
             <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-              <Summary
+              <RosterConflictSummary
                 roster={snapshot.local}
                 updatedAt={
                   snapshot.local?.updatedAt ??
@@ -215,7 +215,7 @@ export function RosterConflictSheet({ id, onClose }: { id: string | null; onClos
                 id={snapshot.id}
                 title={t('conflicts.local')}
               />
-              <Summary
+              <RosterConflictSummary
                 roster={remoteRoster}
                 updatedAt={
                   remoteRoster?.updatedAt ?? ('updatedAt' in remote ? remote.updatedAt : null)

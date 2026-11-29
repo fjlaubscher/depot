@@ -79,6 +79,29 @@
     "kept": "Les données restent sur cet appareil.",
     "loadError": "Impossible d’ouvrir les données locales. Fermez les autres onglets Muster, puis réessayez."
   },
+  "reconciliation": {
+    "editingTitle": "Modification suspendue",
+    "editingPaused": "Vous pouvez consulter et exporter vos listes et collections. La modification reprendra après la première synchronisation.",
+    "pending": "Les listes et collections attendent leur première synchronisation.",
+    "choices_one": "{{count}} version à choisir pour terminer la première synchronisation.",
+    "choices_other": "{{count}} versions à choisir pour terminer la première synchronisation.",
+    "roster": "Comparer la liste · {{name}}",
+    "collection": "Comparer la collection · {{name}}",
+    "keepServer": "Garder la version serveur",
+    "compare": "Choisir la version à garder",
+    "saved": "Choix enregistré. Il sera appliqué lors du prochain cycle disponible.",
+    "stale": "La comparaison a changé. Consultez les versions actualisées avant de choisir.",
+    "gone": "Cette comparaison ne nécessite plus de choix.",
+    "error": "Impossible de charger la comparaison ou d’enregistrer le choix.",
+    "local": {
+      "keep": "Garder ce document sur l’appareil et l’envoyer au serveur.",
+      "delete": "Garder la suppression locale et l’appliquer au serveur."
+    },
+    "server": {
+      "keep": "Utiliser le document du serveur sur cet appareil.",
+      "delete": "Appliquer la suppression du serveur à cet appareil."
+    }
+  },
   "rosterSync": {
     "status": {
       "loading": "Chargement de l’état de synchronisation…",

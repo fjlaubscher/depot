@@ -8,7 +8,7 @@ import { ToastProvider } from './toast/context';
 import { startRosterSync } from '@/data/sync/roster-sync-engine';
 
 function RosterSync() {
-  useEffect(() => startRosterSync(() => null), []);
+  useEffect(startRosterSync, []);
   return null;
 }
 

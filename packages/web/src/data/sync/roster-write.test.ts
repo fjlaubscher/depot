@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
+  getReconciliationPhase: vi.fn(),
+  listAuthorizedInitialWrites: vi.fn(),
   listQueuedRosterIds: vi.fn(),
   beginRosterSyncCycle: vi.fn(),
   finishRosterSyncCycle: vi.fn(),
@@ -53,6 +55,7 @@ beforeEach(() => {
     locks: { request: async (_: string, __: unknown, work: () => Promise<unknown>) => work() },
     onLine: true
   });
+  mocks.getReconciliationPhase.mockResolvedValue('complete');
   mocks.listQueuedRosterIds.mockResolvedValue(['r']);
   mocks.beginRosterSyncCycle.mockImplementation(async (scope, _now, signal) => ({
     kind: 'read',
@@ -510,4 +513,13 @@ it('reports a transient clarification failure after sending unrelated lists', as
     confirmed: 1,
     stop: 'retry'
   });
+});
+
+it('does not reserve a manual slot before the inventories are reconciled', async () => {
+  mocks.getReconciliationPhase.mockResolvedValue('inventory');
+  await expect(transferRoster('r', scope, async () => {}, signal())).rejects.toMatchObject({
+    code: 'stale_base'
+  });
+  expect(mocks.beginRosterSyncCycle).not.toHaveBeenCalled();
+  expect(mocks.put).not.toHaveBeenCalled();
 });

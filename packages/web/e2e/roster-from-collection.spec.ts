@@ -14,6 +14,8 @@ test.describe('Roster from Collection', () => {
       const path = '/src/data/personal-session.ts';
       const { changePersonalAccount } = await import(path);
       await changePersonalAccount('roster-from-collection-test', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled();
     });
     await page.goto('/collections');
     await page.getByTestId('create-collection-button').click();

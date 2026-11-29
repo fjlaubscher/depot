@@ -47,6 +47,11 @@ test('migration, immutable pending bytes, shared limits, rollback and disconnect
     });
     db.close();
   }, roster);
+  await page.evaluate(async (path) => {
+    const { offlineStorage } = await import(path);
+    const syncFixtures = '/e2e/sync-fixtures.ts';
+    await (await import(syncFixtures)).markReconciled(await offlineStorage.getPersonalState());
+  }, path);
   const admit = (target = page, now = Date.UTC(2026, 10, 14), bytes = body) =>
     target.evaluate(
       async ({ path, now, body }) => {
@@ -131,6 +136,8 @@ test('real transaction abort rolls back both admission and settlement; midnight 
       const initial = await s.getPersonalState();
       await s.beginPersonalTransition(initial, 'attach');
       const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled(scope);
       const db = await new Promise<IDBDatabase>((resolve) => {
         const open = indexedDB.open('depot-offline');
         open.onsuccess = () => resolve(open.result);

@@ -297,6 +297,8 @@ export async function transferRoster(
   let availability: SyncAvailability = { transferGeneration: 0, remaining: 0, nextAllowedAt: 0 };
   try {
     return await withRosterSyncLock(expected, signal, undefined, async (combined) => {
+      if ((await offlineStorage.getReconciliationPhase(expected)) !== 'complete')
+        throw new SyncTransferError('stale_base');
       await abortable(runPersonalTask(expected, flush), combined);
       if (!navigator.onLine) throw new SyncTransferError('disabled');
       const record = await offlineStorage.getRosterSync(id, expected);
@@ -362,7 +364,8 @@ export async function pushRostersInCycle(
   cycle: SyncCycleAuthorization,
   ids: string[],
   signal: AbortSignal,
-  disconnect?: DisconnectPermit
+  disconnect?: DisconnectPermit,
+  initial = false
 ): Promise<RosterPushSummary> {
   signal = AbortSignal.any([signal, cycle.signal]);
   const { scope } = cycle;
@@ -395,7 +398,7 @@ export async function pushRostersInCycle(
       let record = await offlineStorage.getRosterSync(id, scope, disconnect);
       signal.throwIfAborted();
       try {
-        if (record?.blocked && !disconnect) {
+        if (record?.blocked && !disconnect && !initial) {
           await clarify(id);
           if (stopped()) break;
           continue;
@@ -428,7 +431,7 @@ export async function pushRostersInCycle(
           }
           if (status !== 'confirmed') {
             result.stop = 'partial';
-            if (status === 'conflict' && !disconnect) await clarify(id);
+            if (status === 'conflict' && !disconnect && !initial) await clarify(id);
             break;
           }
           result.confirmed++;
@@ -464,14 +467,22 @@ export async function pushQueuedRosters(
   disconnect?: DisconnectPermit
 ): Promise<RosterPushSummary> {
   let counts: RosterPushSummary = { confirmed: 0, remaining: 0, blocked: 0, stop: 'complete' };
+  const inspect = async (signal: AbortSignal) => {
+    const queue = await inspectQueue(expected, signal, disconnect);
+    if ((await offlineStorage.getReconciliationPhase(expected)) === 'complete') return queue;
+    const executable = disconnect
+      ? (await offlineStorage.listAuthorizedInitialWrites(expected, signal, disconnect)).rosters
+      : [];
+    return { executable, remaining: queue.remaining, blocked: queue.remaining - executable.length };
+  };
   try {
     if (disconnect) {
-      const { executable, ...queued } = await inspectQueue(expected, signal, disconnect);
+      const { executable, ...queued } = await inspect(signal);
       counts = { ...counts, ...queued };
       if (!executable.length) return { ...counts, stop: queued.remaining ? 'partial' : 'complete' };
     }
     await withRosterSyncLock(expected, signal, disconnect, async (combined) => {
-      const { executable, ...queued } = await inspectQueue(expected, combined, disconnect);
+      const { executable, ...queued } = await inspect(combined);
       counts = { ...counts, ...queued };
       if (!executable.length) return;
       if (!navigator.onLine) {

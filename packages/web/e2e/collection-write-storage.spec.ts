@@ -25,6 +25,8 @@ for (const lost of [false, true])
         const initial = await s.getPersonalState();
         await s.beginPersonalTransition(initial, 'attach');
         const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+        const syncFixtures = '/e2e/sync-fixtures.ts';
+        await (await import(syncFixtures)).markReconciled(scope);
         const db = await new Promise<IDBDatabase>((resolve) => {
           const r = indexedDB.open('depot-offline');
           r.onsuccess = () => resolve(r.result);
@@ -118,6 +120,8 @@ test('queues a save across reload and cancels an unsent creation on deletion', a
       const initial = await storage.getPersonalState();
       await storage.beginPersonalTransition(initial, 'attach');
       const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled(scope);
       await storage.saveCollection(collection, scope);
       return scope;
     },
@@ -159,6 +163,8 @@ test('unblocks a newer deletion when a 412 replay is then confirmed', async ({ p
       const initial = await storage.getPersonalState();
       await storage.beginPersonalTransition(initial, 'attach');
       const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled(scope);
       const signal = new AbortController().signal;
       await storage.saveCollection(collection, scope);
       const first = await storage.prepareCollectionTransfer('c', scope, signal);
@@ -190,6 +196,8 @@ test('keeps oversized local work and rolls back a save when tracking fails', asy
       const initial = await storage.getPersonalState();
       await storage.beginPersonalTransition(initial, 'attach');
       const scope = await storage.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled(scope);
       const signal = new AbortController().signal;
       const original = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (...args) {

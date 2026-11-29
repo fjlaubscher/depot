@@ -1,4 +1,8 @@
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, Outlet, useParams } from 'react-router-dom';
+
+import { useTranslation } from 'react-i18next';
+import AppLayout from '@/components/layout';
+import { DocumentEditingPaused, usePersonalSession } from '@/contexts/personal/context';
 
 // routes
 import NotFound from './routes/not-found';
@@ -23,6 +27,25 @@ import AddCollectionUnits from './routes/collections/[collectionId]/add-units';
 import EditCollectionUnit from './routes/collections/[collectionId]/units/[unitId]/edit';
 import CollectionRosterSelect from './routes/collections/[collectionId]/new-roster';
 
+function DocumentEditor() {
+  const { canEditDocuments } = usePersonalSession();
+  const { collectionId, rosterId } = useParams();
+  const { t } = useTranslation(['common', 'settings']);
+  if (canEditDocuments) return <Outlet />;
+  return (
+    <AppLayout
+      title={t('settings:reconciliation.editingTitle')}
+      back={
+        collectionId
+          ? { to: `/collections/${collectionId}`, label: t('navigation.collections') }
+          : { to: `/rosters/${rosterId}`, label: t('navigation.rosters') }
+      }
+    >
+      <DocumentEditingPaused />
+    </AppLayout>
+  );
+}
+
 const AppRoutes = () => (
   <Routes>
     {/* Primary application routes */}
@@ -37,16 +60,22 @@ const AppRoutes = () => (
     <Route path="/armies" element={<Armies />} />
     <Route path="/collections" element={<Collections />} />
     <Route path="/collections/:collectionId" element={<CollectionView />} />
-    <Route path="/collections/:collectionId/add-units" element={<AddCollectionUnits />} />
-    <Route path="/collections/:collectionId/new-roster" element={<CollectionRosterSelect />} />
-    <Route path="/collections/:collectionId/units/:unitId/edit" element={<EditCollectionUnit />} />
     <Route path="/privacy" element={<PrivacyPolicy />} />
     <Route path="/rosters" element={<Rosters />} />
-    <Route path="/rosters/:rosterId/details" element={<RosterDetails />} />
-    <Route path="/rosters/:rosterId/edit" element={<EditRoster />} />
-    <Route path="/rosters/:rosterId/add-units" element={<AddRosterUnits />} />
-    <Route path="/rosters/:rosterId/units/:unitId/edit" element={<EditRosterUnit />} />
     <Route path="/rosters/:rosterId" element={<ViewRoster />} />
+
+    <Route element={<DocumentEditor />}>
+      <Route path="/collections/:collectionId/add-units" element={<AddCollectionUnits />} />
+      <Route path="/collections/:collectionId/new-roster" element={<CollectionRosterSelect />} />
+      <Route
+        path="/collections/:collectionId/units/:unitId/edit"
+        element={<EditCollectionUnit />}
+      />
+      <Route path="/rosters/:rosterId/details" element={<RosterDetails />} />
+      <Route path="/rosters/:rosterId/edit" element={<EditRoster />} />
+      <Route path="/rosters/:rosterId/add-units" element={<AddRosterUnits />} />
+      <Route path="/rosters/:rosterId/units/:unitId/edit" element={<EditRosterUnit />} />
+    </Route>
 
     {/* Catch all */}
     <Route path="*" element={<NotFound />} />

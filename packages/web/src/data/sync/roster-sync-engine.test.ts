@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({
   authChanged: () => {},
   personalChanged: () => {},
   notify: (_reason: string) => {},
+  phase: vi.fn(),
+  work: vi.fn(),
   settings: vi.fn(),
   availability: vi.fn(),
   progress: vi.fn(),
@@ -36,6 +38,8 @@ vi.mock('../personal-session', () => ({
 vi.mock('../offline-storage', () => ({
   samePersonalScope: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
   offlineStorage: {
+    getReconciliationPhase: m.phase,
+    getInitialWork: m.work,
     getSettings: m.settings,
     getSyncAvailability: m.availability,
     getRosterSyncProgress: m.progress,
@@ -50,8 +54,8 @@ vi.mock('./roster-sync-run', () => ({ runRosterSyncCycle: m.run }));
 const minute = 60000;
 const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 let stop: (() => void) | undefined;
-const start = (proof = true) => {
-  stop = startRosterSync(() => (proof ? m.personal.scope : null));
+const start = () => {
+  stop = startRosterSync();
 };
 beforeEach(() => {
   vi.resetAllMocks();
@@ -60,6 +64,8 @@ beforeEach(() => {
   vi.stubGlobal('navigator', { onLine: true, locks });
   m.auth = { enabled: true, status: 'connected', identity: { accountId: 'a' } };
   m.personal = { status: 'ready', scope: { accountId: 'a', generation: 1 } };
+  m.phase.mockResolvedValue('complete');
+  m.work.mockResolvedValue({ runnable: false, conflicts: 0 });
   m.settings.mockResolvedValue({ syncEnabled: true });
   m.availability.mockResolvedValue({ remaining: 5, nextAllowedAt: 0, transferGeneration: 1 });
   m.progress.mockResolvedValue({ cursor: null, lastCycle: 'complete', lastExchangeAt: 123 });
@@ -162,7 +168,7 @@ it('ignores replies after disable', async () => {
   );
   start();
   await advance();
-  const signal = m.run.mock.calls[0][2];
+  const signal = m.run.mock.calls[0][1];
   m.auth = { ...m.auth, status: 'disabled', enabled: false };
   m.settings.mockResolvedValue({ syncEnabled: false });
   m.authChanged();
@@ -189,7 +195,7 @@ it('drops the previous account on disconnect', async () => {
   await advance();
   m.personal = { ...m.personal, status: 'pausing' };
   m.personalChanged();
-  expect(m.run.mock.calls[0][2].aborted).toBe(true);
+  expect(m.run.mock.calls[0][1].aborted).toBe(true);
   expect(getRosterSyncSnapshot().lastExchangeAt).toBeNull();
   m.auth = { ...m.auth, identity: { accountId: 'b' } };
   m.personal = { status: 'ready', scope: { accountId: 'b', generation: 3 } };
@@ -207,20 +213,22 @@ it('cancels an expired session and leaves reconnect available', async () => {
   m.auth = { ...m.auth, status: 'required' };
   m.authChanged();
   await advance();
-  expect(m.run.mock.calls[0][2].aborted).toBe(true);
+  expect(m.run.mock.calls[0][1].aborted).toBe(true);
   expect(getRosterSyncSnapshot().status).toBe('connection_required');
 });
 
-it('does not wait for quota when neither phase is eligible', async () => {
+it('does not schedule another cycle when waiting only for a choice', async () => {
+  m.phase.mockResolvedValue('apply');
+  m.work.mockResolvedValue({ runnable: false, conflicts: 1 });
   m.availability.mockResolvedValue({
     remaining: 4,
     nextAllowedAt: Date.now() + minute,
     transferGeneration: 1
   });
-  start(false);
+  start();
   await advance();
   expect(m.run).not.toHaveBeenCalled();
-  expect(getRosterSyncSnapshot().status).not.toBe('waiting');
+  expect(getRosterSyncSnapshot().status).toBe('conflict');
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -231,7 +239,7 @@ it('ignores stale progress reads and treats an orphaned active cycle as incomple
     lastExchangeAt: number;
   }>();
   m.progress.mockReturnValueOnce(stale.promise);
-  start(false);
+  start();
   await advance();
   m.progress.mockResolvedValue({ cursor: null, lastCycle: 'active', lastExchangeAt: 456 });
   m.notify('refresh');

@@ -1,4 +1,4 @@
-import { usePersonalSession } from '@/contexts/personal/context';
+import { DocumentEditingPaused, usePersonalSession } from '@/contexts/personal/context';
 import {
   runPersonalTask,
   isCurrentPersonalScope,
@@ -32,7 +32,7 @@ import CreateCollectionSheet from './create-collection-sheet';
 type Slots = { toolbar: ReactNode; body: ReactNode };
 
 const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({ children }) => {
-  const { scope } = usePersonalSession();
+  const { scope, canEditDocuments } = usePersonalSession();
   const { t } = useTranslation(['collections', 'rosters']);
   const { collections, loading, error, refresh } = useCollections();
   const { dataVersion, getDatasheet, getFactionManifest } = useFactionsContext();
@@ -165,7 +165,7 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
     }
   };
 
-  const toolbar = (
+  const toolbar = canEditDocuments ? (
     <>
       <ImportButton
         multiple
@@ -182,12 +182,13 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
         {t('pages.new', { ns: 'rosters' })}
       </Button>
     </>
-  );
+  ) : null;
 
   const body = (
     <div className="flex flex-col gap-4">
       <RosterSyncStatus />
-      {conflicts.length > 0 && (
+      {!canEditDocuments && <DocumentEditingPaused />}
+      {canEditDocuments && conflicts.length > 0 && (
         <Alert
           variant="warning"
           title={t('pages.conflictsTitle', { ns: 'rosters' })}
@@ -228,11 +229,15 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
         <RosterEmptyState
           title={t('pages.empty')}
           dataTestId="empty-collections"
-          action={{
-            label: t('pages.createAction'),
-            onClick: () => setCreateOpen(true),
-            icon: <Plus size={14} />
-          }}
+          action={
+            canEditDocuments
+              ? {
+                  label: t('pages.createAction'),
+                  onClick: () => setCreateOpen(true),
+                  icon: <Plus size={14} />
+                }
+              : undefined
+          }
         />
       ) : (
         <div className="flex flex-col gap-4">
@@ -269,6 +274,7 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
                   viewPath={`/collections/${collection.id}`}
                   editPath={`/collections/${collection.id}`}
                   noun="collection"
+                  readOnly={!canEditDocuments}
                   onDelete={() => handleDelete(collection.id)}
                   onDuplicate={() => handleDuplicate(collection)}
                   data-testid={`collection-card-${collection.id}`}
@@ -278,7 +284,7 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
           </div>
         </div>
       )}
-      {selectedId !== null && (
+      {canEditDocuments && selectedId !== null && (
         <CollectionConflictSheet
           key={selectedId}
           snapshot={conflicts.find(({ id }) => id === selectedId) ?? null}
@@ -286,7 +292,10 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
           refresh={refreshConflicts}
         />
       )}
-      <CreateCollectionSheet open={createOpen} onClose={() => setCreateOpen(false)} />
+      <CreateCollectionSheet
+        open={canEditDocuments && createOpen}
+        onClose={() => setCreateOpen(false)}
+      />
     </div>
   );
 

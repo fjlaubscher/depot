@@ -79,6 +79,29 @@
     "kept": "Your data stays on this device.",
     "loadError": "Local data could not be opened. Close other Muster tabs, then retry."
   },
+  "reconciliation": {
+    "editingTitle": "Editing paused",
+    "editingPaused": "You can view and export your lists and collections. Editing will resume after the first sync.",
+    "pending": "Lists and collections are awaiting their first sync.",
+    "choices_one": "{{count}} version to choose before the first sync can finish.",
+    "choices_other": "{{count}} versions to choose before the first sync can finish.",
+    "roster": "Compare list · {{name}}",
+    "collection": "Compare collection · {{name}}",
+    "keepServer": "Keep server version",
+    "compare": "Choose which version to keep",
+    "saved": "Choice saved. It will be applied during the next available cycle.",
+    "stale": "The comparison changed. Review the latest versions before choosing.",
+    "gone": "This comparison no longer needs a choice.",
+    "error": "Could not load or save the comparison.",
+    "local": {
+      "keep": "Keep this document on the device and send it to the server.",
+      "delete": "Keep the local deletion and apply it to the server."
+    },
+    "server": {
+      "keep": "Use the server document on this device.",
+      "delete": "Apply the server deletion to this device."
+    }
+  },
   "rosterSync": {
     "status": {
       "loading": "Loading sync status…",

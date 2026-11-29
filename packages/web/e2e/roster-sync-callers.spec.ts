@@ -14,6 +14,8 @@ test('editing, importing and duplicating queue one durable change each without n
     const initial = await s.getPersonalState();
     await s.beginPersonalTransition(initial, 'attach');
     const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+    const syncFixtures = '/e2e/sync-fixtures.ts';
+    await (await import(syncFixtures)).markReconciled(scope);
     await s.setSyncEnabled(false);
     const faction = await (await fetch('/data/factions/space-marines/faction.json')).json();
     const roster = {

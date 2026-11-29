@@ -197,6 +197,22 @@ test('waits for another tab save and rejects an obsolete transactional write', a
     }
   }, storage);
   expect(stale).toBe(true);
+  const rejected = await other.evaluate(async (path) => {
+    const { offlineStorage } = await import(path);
+    const current = await offlineStorage.getPersonalState();
+    const roster = await offlineStorage.getRosterStrict('roster');
+    const collection = await offlineStorage.getCollection('collection');
+    return (
+      await Promise.allSettled([
+        offlineStorage.saveRoster({ ...roster, name: 'Blocked' }, current),
+        offlineStorage.deleteRoster(roster.id, current),
+        offlineStorage.saveCollection({ ...collection, name: 'Blocked' }, current),
+        offlineStorage.deleteCollection(collection.id, current)
+      ])
+    ).map(({ status }) => status);
+  }, storage);
+  expect(rejected).toEqual(Array(4).fill('rejected'));
+
   await other.close();
 });
 

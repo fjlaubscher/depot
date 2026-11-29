@@ -24,6 +24,7 @@ async function controlAuth(context: BrowserContext) {
     route.fulfill({
       contentType: 'application/javascript',
       body: `
+        import { markReconciled } from '/e2e/sync-fixtures.ts';
         import { offlineStorage } from '${storagePath}';
         import { changePersonalAccount, initializePersonalSession } from '${sessionPath}';
         export const authProvider = 'google';
@@ -44,6 +45,7 @@ async function controlAuth(context: BrowserContext) {
         }
         export async function connect(accountId = 'a') {
           await changePersonalAccount(accountId, 'google');
+          await markReconciled();
           publish({ status: 'connected', enabled: true, identity: { accountId } });
         }
         export async function disable() {
@@ -74,16 +76,15 @@ async function controlAuth(context: BrowserContext) {
   );
 }
 
-async function startWithProof(page: Page) {
+async function startEngine(page: Page) {
   await page.evaluate(
-    async ({ authPath, enginePath, sessionPath }) => {
+    async ({ authPath, enginePath }) => {
       const auth = await import(authPath);
       await auth.initializeAuth();
-      const session = await import(sessionPath);
       const { startRosterSync } = await import(enginePath);
-      startRosterSync(() => session.getPersonalSession().scope);
+      startRosterSync();
     },
-    { authPath, enginePath, sessionPath }
+    { authPath, enginePath }
   );
 }
 
@@ -114,14 +115,14 @@ test('starts automatically and shares the quota across tabs', async ({
   });
   await page.goto('/data/index.json');
   await page.clock.setFixedTime(start);
-  await startWithProof(page);
+  await startEngine(page);
   await expect.poll(async () => (await readSnapshot(page)).status).toBe('disabled');
   expect(lists).toBe(0);
 
   const other = await context.newPage();
   await other.goto('/data/index.json');
   await other.clock.setFixedTime(start);
-  await startWithProof(other);
+  await startEngine(other);
   await page.evaluate(async (path) => (await import(path)).connect(), authPath);
   await other.evaluate(async (path) => (await import(path)).initializeAuth(), authPath);
   for (const tab of [page, other])
@@ -137,7 +138,7 @@ test('starts automatically and shares the quota across tabs', async ({
   await other.close();
 
   await page.reload();
-  await startWithProof(page);
+  await startEngine(page);
   await wake(page, start + 10 * minute);
   await expect
     .poll(() => readSnapshot(page))
@@ -165,7 +166,7 @@ test('starts automatically and shares the quota across tabs', async ({
     const fresh = await separate.newPage();
     await fresh.goto(page.url());
     await fresh.clock.setFixedTime(start + 6 * 20 * minute);
-    await startWithProof(fresh);
+    await startEngine(fresh);
     await fresh.evaluate(async (path) => (await import(path)).connect(), authPath);
     await expect.poll(async () => (await readSnapshot(fresh)).remaining).toBe(4);
   } finally {
@@ -175,6 +176,11 @@ test('starts automatically and shares the quota across tabs', async ({
 
 test('ignores a late reply and resumes safely', async ({ page, context }) => {
   await controlAuth(context);
+  const start = Date.parse('2026-11-27T08:00:00Z');
+  await page.clock.setFixedTime(start);
+  await context.route('**/api/sync/rosters', (route) =>
+    route.fulfill({ json: { ids: [], nextCursor: null } })
+  );
   let puts = 0;
   let gets = 0;
   let remote: object;
@@ -226,12 +232,14 @@ test('ignores a late reply and resumes safely', async ({ page, context }) => {
     );
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(page.getByTestId('sync-status')).toHaveText('Connected.');
+  await expect.poll(async () => (await readSnapshot(page)).status).toBe('synced');
   await save(roster.name);
+  await wake(page, start + 20 * minute);
   await expect.poll(() => puts).toBe(1);
   await command('disable');
   expect((await state()).record.pending).toBeTruthy();
-  expect((await readSnapshot(page)).lastExchangeAt).toBeNull();
-  await page.clock.setFixedTime(Date.now() + 21 * minute);
+  expect((await readSnapshot(page)).lastExchangeAt).toBe(start);
+  await page.clock.setFixedTime(start + 40 * minute);
   await command('connect');
   await expect.poll(async () => (await state()).record.pending).toBeNull();
   expect(gets).toBe(1);
@@ -253,7 +261,7 @@ test('ignores a late reply and resumes safely', async ({ page, context }) => {
     );
     await ready;
   });
-  await page.clock.setFixedTime(Date.now() + 42 * minute);
+  await page.clock.setFixedTime(start + 80 * minute);
   await command('disconnect');
   expect((await state()).scope.accountId).toBeNull();
   await command('connect', 'b');

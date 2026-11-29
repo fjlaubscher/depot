@@ -7,8 +7,7 @@ import {
 } from '../personal-session';
 import { ROSTER_SYNC_LOCK } from './roster-cycle';
 import { runRosterSyncCycle, type RosterCycleOutcome } from './roster-sync-run';
-import { listExecutableRosterIds } from './roster-write';
-import { listExecutableCollectionIds } from './collection-write';
+import type { ReconciliationPhase } from './types';
 
 export type RosterSyncSnapshot = Readonly<{
   status:
@@ -22,6 +21,8 @@ export type RosterSyncSnapshot = Readonly<{
     | 'conflict'
     | 'synced'
     | 'idle';
+  reconciliation: ReconciliationPhase | null;
+  initialConflictCount: number;
   remaining: number | null;
   nextAllowedAt: number | null;
   retryAt: number | null;
@@ -30,6 +31,8 @@ export type RosterSyncSnapshot = Readonly<{
 
 const empty: RosterSyncSnapshot = {
   status: 'loading',
+  reconciliation: null,
+  initialConflictCount: 0,
   remaining: null,
   nextAllowedAt: null,
   retryAt: null,
@@ -57,7 +60,7 @@ function connected(scope: PersonalScope) {
   );
 }
 
-export function startRosterSync(getReconciledScope: () => PersonalScope | null): () => void {
+export function startRosterSync(): () => void {
   let disposed = false;
   let revision = 0;
   let queuedRefresh = false;
@@ -136,9 +139,7 @@ export function startRosterSync(getReconciledScope: () => PersonalScope | null):
       }
       refresh();
     };
-    void runRosterSyncCycle(scope, getReconciledScope(), controller.signal).then(finish, () =>
-      finish('error')
-    );
+    void runRosterSyncCycle(scope, controller.signal).then(finish, () => finish('error'));
   }
 
   async function update(read: number) {
@@ -165,7 +166,9 @@ export function startRosterSync(getReconciledScope: () => PersonalScope | null):
       conflicts,
       collectionProgress,
       collectionQueued,
-      collectionConflicts
+      collectionConflicts,
+      phase,
+      initialWork
     ] = await Promise.all([
       offlineStorage.getSyncAvailability(scope, Date.now(), undefined, false),
       offlineStorage.getRosterSyncProgress(scope),
@@ -173,7 +176,9 @@ export function startRosterSync(getReconciledScope: () => PersonalScope | null):
       offlineStorage.getRosterConflicts(scope),
       offlineStorage.getRosterSyncProgress(scope, 'collection'),
       offlineStorage.listQueuedCollectionIds(scope, new AbortController().signal),
-      offlineStorage.getCollectionConflicts(scope)
+      offlineStorage.getCollectionConflicts(scope),
+      offlineStorage.getReconciliationPhase(scope),
+      offlineStorage.getInitialWork(scope)
     ]);
     if (!isCurrent()) return;
     const generationChanged = transferGeneration !== available.transferGeneration;
@@ -185,27 +190,16 @@ export function startRosterSync(getReconciledScope: () => PersonalScope | null):
       pending = true;
     }
 
-    const locks = mayRun && progress.lastCycle === 'active' ? await navigator.locks.query() : null;
+    const locks =
+      mayRun && (phase !== 'complete' || progress.lastCycle === 'active')
+        ? await navigator.locks.query()
+        : null;
     if (!isCurrent()) return;
     const syncing = locks?.held?.some((lock) => lock.name === ROSTER_SYNC_LOCK);
     const now = Date.now();
     const due = Math.max(backoffAt, available.nextAllowedAt);
-    const proof = getReconciledScope();
-    const reconciled = !!proof && samePersonalScope(scope, proof);
-    if (mayRun && !needsConnection && pending && !active) {
-      if (!reconciled) {
-        if (!queued.length && !collectionQueued.length) pending = false;
-        else if (due > now) {
-          const signal = new AbortController().signal;
-          const [rosters, collections] = await Promise.all([
-            listExecutableRosterIds(scope, signal),
-            listExecutableCollectionIds(scope, signal)
-          ]);
-          if (!isCurrent()) return;
-          if (!rosters.length && !collections.length) pending = false;
-        }
-      }
-    }
+    const reconciled = phase === 'complete';
+    if (!reconciled && !initialWork.runnable && !active) pending = false;
     if (mayRun && !needsConnection && pending && !active) {
       if (due > now) timer = setTimeout(refresh, due - now);
       else run(scope);
@@ -220,11 +214,13 @@ export function startRosterSync(getReconciledScope: () => PersonalScope | null):
             ? 'syncing'
             : active || pending
               ? 'waiting'
-              : conflicts.length || collectionConflicts.length
-                ? 'conflict'
-                : failed || progress.lastCycle === 'error' || !navigator.locks
-                  ? 'error'
-                  : queued.length ||
+              : failed || (reconciled && progress.lastCycle === 'error') || !navigator.locks
+                ? 'error'
+                : initialWork.conflicts ||
+                    (reconciled && (conflicts.length || collectionConflicts.length))
+                  ? 'conflict'
+                  : !reconciled ||
+                      queued.length ||
                       collectionQueued.length ||
                       progress.cursor !== null ||
                       collectionProgress.cursor !== null
@@ -236,6 +232,8 @@ export function startRosterSync(getReconciledScope: () => PersonalScope | null):
                       : 'idle';
     publish({
       status,
+      reconciliation: phase,
+      initialConflictCount: initialWork.conflicts,
       remaining: available.remaining,
       nextAllowedAt: available.nextAllowedAt,
       retryAt: pending && backoffAt > now ? due : null,

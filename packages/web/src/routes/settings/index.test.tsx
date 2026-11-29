@@ -375,7 +375,12 @@ it('offers detach retry while disabled with a durable owner and disables control
   const disconnect = vi.spyOn(auth, 'disconnect').mockResolvedValue(undefined);
   const session = vi
     .spyOn(personal, 'usePersonalSession')
-    .mockReturnValue({ status: 'ready', scope: { accountId: 'a', generation: 1 }, error: null });
+    .mockReturnValue({
+      status: 'ready',
+      scope: { accountId: 'a', generation: 1 },
+      error: null,
+      canEditDocuments: false
+    });
   const view = render(<Settings />, { wrapper: TestWrapper });
   const retry = screen.getByRole('button', { name: 'Disconnect' });
   expect(retry).toBeEnabled();
@@ -384,7 +389,8 @@ it('offers detach retry while disabled with a durable owner and disables control
   session.mockReturnValue({
     status: 'pausing',
     scope: { accountId: 'a', generation: 1 },
-    error: null
+    error: null,
+    canEditDocuments: false
   });
   view.rerender(<Settings />);
   expect(screen.getByTestId('sync-status')).toHaveTextContent('Saving locally');
@@ -397,6 +403,8 @@ it('shows local cycle availability and last exchange', async () => {
   await i18n.changeLanguage('en');
   const snapshot = {
     status: 'loading',
+    reconciliation: null,
+    initialConflictCount: 0,
     remaining: null,
     nextAllowedAt: null,
     retryAt: null,
@@ -411,6 +419,8 @@ it('shows local cycle availability and last exchange', async () => {
     const future = Date.now() + 600000;
     read.mockReturnValue({
       status: 'waiting',
+      reconciliation: 'complete',
+      initialConflictCount: 0,
       remaining: 3,
       nextAllowedAt: future,
       retryAt: future + 600000,
@@ -425,5 +435,68 @@ it('shows local cycle availability and last exchange', async () => {
     expect(status).toHaveTextContent('Last confirmed exchange');
   } finally {
     read.mockRestore();
+  }
+});
+
+it('offers local and server choices for each initial conflict', async () => {
+  await i18n.changeLanguage('en');
+  const scope = { accountId: 'a', generation: 1 };
+  const collection = {
+    id: 'c',
+    name: 'Local collection',
+    factionId: 'SM',
+    points: { current: 0 },
+    items: []
+  };
+  const session = vi.spyOn(personal, 'usePersonalSession').mockReturnValue({
+    status: 'ready',
+    scope,
+    error: null,
+    canEditDocuments: false
+  });
+  vi.mocked(useRosterSync).mockReturnValue({
+    status: 'conflict',
+    reconciliation: 'apply',
+    initialConflictCount: 1,
+    remaining: 4,
+    nextAllowedAt: null,
+    retryAt: null,
+    lastExchangeAt: null
+  });
+  const conflicts = vi.spyOn(offlineStorage, 'getInitialConflicts').mockResolvedValue([
+    {
+      scope,
+      key: { kind: 'collection', id: 'c' },
+      version: '1',
+      local: { kind: 'document', collection },
+      remote: { kind: 'marker', revision: 'server', updatedAt: null }
+    }
+  ]);
+  const choose = vi.spyOn(offlineStorage, 'chooseInitialVersion').mockImplementation(async () => {
+    conflicts.mockResolvedValue([]);
+    return 'saved';
+  });
+  try {
+    const view = render(<Settings />, { wrapper: TestWrapper });
+    const trigger = await screen.findByRole('button', { name: /Local collection/ });
+    fireEvent.click(trigger);
+    expect(await screen.findByRole('button', { name: 'Keep local version' })).toBeEnabled();
+    expect(screen.getAllByText('Modification date unknown')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /keep both/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep server version' }));
+    await waitFor(() =>
+      expect(choose).toHaveBeenCalledWith(expect.objectContaining({ version: '1' }), 'server')
+    );
+    expect(await screen.findByText(/Choice saved/)).toBeInTheDocument();
+    session.mockReturnValue({
+      status: 'ready',
+      scope: { accountId: 'b', generation: 3 },
+      error: null,
+      canEditDocuments: false
+    });
+    view.rerender(<Settings />);
+    expect(screen.queryByText(/Choice saved/)).toBeNull();
+  } finally {
+    vi.restoreAllMocks();
   }
 });

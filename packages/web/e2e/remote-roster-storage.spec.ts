@@ -45,6 +45,8 @@ const initialize = async (page: Page) => {
     const initial = await s.getPersonalState();
     await s.beginPersonalTransition(initial, 'attach');
     const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+    const syncFixtures = '/e2e/sync-fixtures.ts';
+    await (await import(syncFixtures)).markReconciled(scope);
     const { transferGeneration } = await s.getSyncAvailability(scope, Date.now());
     return { kind: 'read' as const, scope, transferGeneration };
   }, path);

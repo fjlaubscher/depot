@@ -15,6 +15,7 @@ import useCollection from '@/hooks/use-collection';
 import { useScrollToHash } from '@/hooks/use-scroll-to-hash';
 import usePersistedTagSelection from '@/hooks/use-persisted-tag-selection';
 import { downloadFile } from '@/utils/file';
+import { DocumentEditingPaused, usePersonalSession } from '@/contexts/personal/context';
 import { useToast } from '@/contexts/toast/context';
 import { CURRENT_GAME_EDITION, type ExportedCollection } from '@/types/export';
 import { safeSlug } from '@depot/core/utils/common';
@@ -37,6 +38,7 @@ const CollectionPageContent: React.FC<{ collectionId?: string }> = ({ collection
   const { t, i18n } = useTranslation(['common', 'collections', 'rosters']);
   const { t: collectionT } = useTranslation('collections');
   const navigate = useNavigate();
+  const { canEditDocuments } = usePersonalSession();
   const { collection, loading, error, save } = useCollection(collectionId);
   const { getDatasheet, getFactionManifest, dataVersion } = useFactionsContext();
   const { showToast } = useToast();
@@ -220,6 +222,7 @@ const CollectionPageContent: React.FC<{ collectionId?: string }> = ({ collection
                 icon: <ClipboardPlus size={16} />,
                 onClick: () => navigate(`/collections/${collection.id}/new-roster`),
                 ariaLabel: collectionT('roster.create'),
+                disabled: !canEditDocuments,
                 'data-testid': 'create-roster-from-collection-button'
               },
               {
@@ -235,6 +238,7 @@ const CollectionPageContent: React.FC<{ collectionId?: string }> = ({ collection
         <Button
           fullWidth
           onClick={() => navigate(`/collections/${collection.id}/add-units`)}
+          disabled={!canEditDocuments}
           data-testid="add-collection-units-button"
         >
           <Plus size={16} />
@@ -243,6 +247,7 @@ const CollectionPageContent: React.FC<{ collectionId?: string }> = ({ collection
       }
     >
       <div className="flex flex-col gap-3">
+        {!canEditDocuments && <DocumentEditingPaused />}
         {isStale ? (
           <Alert variant="warning" title={collectionT('pages.stale')}>
             <div className="flex flex-col gap-2">
@@ -251,7 +256,7 @@ const CollectionPageContent: React.FC<{ collectionId?: string }> = ({ collection
                 <Button
                   variant="secondary"
                   onClick={() => void handleRefreshCollectionData()}
-                  disabled={refreshing}
+                  disabled={refreshing || !canEditDocuments}
                   data-testid="refresh-collection-data"
                   className="inline-flex items-center gap-2"
                 >
@@ -291,6 +296,7 @@ const CollectionPageContent: React.FC<{ collectionId?: string }> = ({ collection
                   collectionId={collection.id}
                   onRemove={handleRemove}
                   onDuplicate={handleDuplicate}
+                  readOnly={!canEditDocuments}
                   state={item.state}
                   dataTestId="collection-unit-card"
                 />
@@ -300,12 +306,16 @@ const CollectionPageContent: React.FC<{ collectionId?: string }> = ({ collection
             <RosterEmptyState
               title={collectionT('pages.emptyUnits')}
               dataTestId="empty-collection-state"
-              action={{
-                label: t('units.add', { ns: 'rosters' }),
-                onClick: () => navigate(`/collections/${collection.id}/add-units`),
-                icon: <Plus size={14} />,
-                testId: 'empty-collection-add-units'
-              }}
+              action={
+                canEditDocuments
+                  ? {
+                      label: t('units.add', { ns: 'rosters' }),
+                      onClick: () => navigate(`/collections/${collection.id}/add-units`),
+                      icon: <Plus size={14} />,
+                      testId: 'empty-collection-add-units'
+                    }
+                  : undefined
+              }
             />
           )}
         </RosterSection>

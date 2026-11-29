@@ -12,7 +12,7 @@ it('starts once and cleans up on remount', () => {
   const first = render(<AppProvider>First</AppProvider>, { wrapper: MemoryRouter });
   first.rerender(<AppProvider>Updated</AppProvider>);
   expect(startRosterSync).toHaveBeenCalledOnce();
-  expect(vi.mocked(startRosterSync).mock.calls[0][0]()).toBeNull();
+  expect(startRosterSync).toHaveBeenCalledWith();
   first.unmount();
   expect(cleanup).toHaveBeenCalledOnce();
   const second = render(<AppProvider>Second</AppProvider>, { wrapper: MemoryRouter });

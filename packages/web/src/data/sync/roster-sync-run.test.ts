@@ -2,6 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { pushQueuedDocuments, runRosterSyncCycle } from './roster-sync-run';
 
 const m = vi.hoisted(() => ({
+  phase: vi.fn(),
+  work: vi.fn(),
+  authorized: vi.fn(),
+  scan: vi.fn(),
+  apply: vi.fn(),
   begin: vi.fn(),
   finish: vi.fn(),
   progress: vi.fn(),
@@ -19,6 +24,9 @@ const m = vi.hoisted(() => ({
 vi.mock('../offline-storage', () => ({
   samePersonalScope: (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b),
   offlineStorage: {
+    getReconciliationPhase: m.phase,
+    getInitialWork: m.work,
+    listAuthorizedInitialWrites: m.authorized,
     beginRosterSyncCycle: m.begin,
     finishRosterSyncCycle: m.finish,
     getRosterSyncProgress: m.progress,
@@ -41,6 +49,10 @@ vi.mock('./roster-write', () => ({
   listExecutableRosterIds: m.executable,
   pushRostersInCycle: m.push
 }));
+vi.mock('./initial-reconciliation', () => ({
+  scanInitialInventory: m.scan,
+  applyInitialReconciliation: m.apply
+}));
 vi.mock('./roster-pull', () => ({ pullRostersInCycle: m.pull }));
 vi.mock('./collection-pull', () => ({ pullCollectionsInCycle: m.pullCollections }));
 vi.mock('./collection-write', () => ({
@@ -49,8 +61,7 @@ vi.mock('./collection-write', () => ({
 }));
 
 const scope = { accountId: 'account', generation: 1 };
-const run = (proof: typeof scope | null = scope) =>
-  runRosterSyncCycle(scope, proof, new AbortController().signal);
+const run = () => runRosterSyncCycle(scope, new AbortController().signal);
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -58,6 +69,11 @@ beforeEach(() => {
     locks: { request: async (_name: string, _opts: unknown, work: () => unknown) => work() },
     onLine: true
   });
+  m.phase.mockResolvedValue('complete');
+  m.work.mockResolvedValue({ runnable: true, conflicts: 0 });
+  m.authorized.mockResolvedValue({ rosters: [], collections: [] });
+  m.scan.mockResolvedValue('complete');
+  m.apply.mockResolvedValue('complete');
   m.begin.mockImplementation(async (scope, _now, signal) => ({ scope, signal }));
   m.progress.mockResolvedValue({ cursor: null });
   m.queued.mockResolvedValue([]);
@@ -81,16 +97,10 @@ it('counts one start for push and pull', async () => {
   expect(m.push.mock.calls[0][0]).toBe(m.pull.mock.calls[0][0]);
   expect(m.finish).toHaveBeenCalledOnce();
 });
-it('only starts when a phase can run', async () => {
+it('starts ordinary reception with a completed attachment and empty queues', async () => {
   m.executable.mockResolvedValue([]);
-  expect(await run(null)).toBe('idle');
-  expect(m.begin).not.toHaveBeenCalled();
   expect(await run()).toBe('complete');
   expect(m.push).not.toHaveBeenCalled();
-  expect(m.pull).toHaveBeenCalledOnce();
-  m.executable.mockResolvedValue(['r']);
-  expect(await run(null)).toBe('idle');
-  expect(m.push).toHaveBeenCalledOnce();
   expect(m.pull).toHaveBeenCalledOnce();
 });
 it('keeps time for pull when push hangs', async () => {
@@ -105,8 +115,6 @@ it('keeps time for pull when push hangs', async () => {
   expect(await running).toBe('retry');
 });
 it('does not report partial runs as complete', async () => {
-  await run(null);
-  expect(m.update).toHaveBeenLastCalledWith(expect.anything(), { lastCycle: 'incomplete' });
   m.pull.mockResolvedValueOnce({ stop: 'partial' });
   await run();
   expect(m.update).toHaveBeenLastCalledWith(expect.anything(), { lastCycle: 'incomplete' });
@@ -119,7 +127,7 @@ it('reports an exhausted permanent refusal as an error', async () => {
   m.push.mockResolvedValue({ stop: 'partial', confirmed: 0 });
   m.queued.mockResolvedValue(['r']);
   m.executable.mockResolvedValueOnce(['r']).mockResolvedValue([]);
-  expect(await run(null)).toBe('error');
+  expect(await run()).toBe('error');
   expect(m.update).toHaveBeenLastCalledWith(expect.anything(), { lastCycle: 'error' });
 });
 
@@ -196,4 +204,33 @@ it('accounts for both queues when the disconnect permit expires waiting for the 
   await vi.advanceTimersByTimeAsync(5000);
   expect(await running).toMatchObject({ remaining: 2, confirmed: 0, stop: 'deadline' });
   expect(m.begin).not.toHaveBeenCalled();
+});
+
+it('starts reconciliation with empty queues', async () => {
+  m.phase.mockResolvedValue('inventory');
+  m.executable.mockResolvedValue([]);
+  expect(await run()).toBe('more');
+  expect(m.begin).toHaveBeenCalledOnce();
+  expect(m.scan).toHaveBeenCalledOnce();
+  expect(m.apply).toHaveBeenCalledOnce();
+  expect(m.push).not.toHaveBeenCalled();
+  expect(m.pull).not.toHaveBeenCalled();
+});
+
+it('does not spend a slot waiting only for a choice', async () => {
+  m.phase.mockResolvedValue('apply');
+  m.work.mockResolvedValue({ runnable: false, conflicts: 1 });
+  expect(await run()).toBe('idle');
+  expect(m.begin).not.toHaveBeenCalled();
+});
+
+it('disconnect sends only authorized initial work', async () => {
+  const { signal } = new AbortController();
+  m.phase.mockResolvedValue('apply');
+  m.queued.mockResolvedValue(['r']);
+  expect(
+    await pushQueuedDocuments(scope, signal, { scope, signal, transitionId: 'detach' })
+  ).toMatchObject({ confirmed: 0, remaining: 1, stop: 'partial' });
+  expect(m.begin).not.toHaveBeenCalled();
+  expect(m.push).not.toHaveBeenCalled();
 });

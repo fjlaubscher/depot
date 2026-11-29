@@ -1,4 +1,4 @@
-import { offlineStorage, samePersonalScope, type PersonalScope } from '../offline-storage';
+import { offlineStorage, type PersonalScope } from '../offline-storage';
 import { notifySyncState, getDisconnectDeadline } from '../personal-session';
 import { abortable, withRosterSyncLock } from './roster-cycle';
 import { pullRostersInCycle, type RosterPullSummary } from './roster-pull';
@@ -9,6 +9,9 @@ import {
 } from './roster-write';
 import { listExecutableCollectionIds, pushCollectionsInCycle } from './collection-write';
 import { pullCollectionsInCycle } from './collection-pull';
+import { applyInitialReconciliation, scanInitialInventory } from './initial-reconciliation';
+import { RosterReadError } from './roster-read';
+import { CollectionReadError } from './collection-read';
 import { SyncTransferError, type SyncCycleAuthorization, type DisconnectPermit } from './types';
 
 export type RosterCycleOutcome =
@@ -79,6 +82,21 @@ async function executableIds(scope: PersonalScope, signal: AbortSignal, permit?:
   ]);
 }
 
+async function disconnectIds(
+  scope: PersonalScope,
+  signal: AbortSignal,
+  permit: DisconnectPermit
+): Promise<[string[], string[]]> {
+  if ((await offlineStorage.getReconciliationPhase(scope)) === 'complete')
+    return executableIds(scope, signal, permit);
+  const { rosters, collections } = await offlineStorage.listAuthorizedInitialWrites(
+    scope,
+    signal,
+    permit
+  );
+  return [rosters, collections];
+}
+
 async function queuedIds(scope: PersonalScope, signal: AbortSignal, permit?: DisconnectPermit) {
   return Promise.all([
     offlineStorage.listQueuedRosterIds(scope, signal, permit),
@@ -120,8 +138,11 @@ export async function pushQueuedDocuments(
   try {
     summary.remaining = (await queuedIds(scope, signal, permit)).flat().length;
     if (!summary.remaining) return summary;
+    const admitted = await disconnectIds(scope, signal, permit);
+    summary.blocked = Math.max(0, summary.remaining - admitted.flat().length);
+    if (!admitted.some((type) => type.length)) return { ...summary, stop: 'partial' };
     await withRosterSyncLock(scope, signal, permit, async (combined) => {
-      const ids = await executableIds(scope, combined, permit);
+      const ids = await disconnectIds(scope, combined, permit);
       summary.blocked = Math.max(0, summary.remaining - ids.flat().length);
       if (!ids.some((type) => type.length)) return;
       if (!navigator.onLine) {
@@ -160,57 +181,69 @@ export async function pushQueuedDocuments(
 
 export async function runRosterSyncCycle(
   scope: PersonalScope,
-  reconciledScope: PersonalScope | null,
   signal: AbortSignal
 ): Promise<RosterCycleOutcome> {
   if (signal.aborted) return 'cancelled';
   if (!navigator.onLine) return 'offline';
-  const canPull =
-    !!scope.accountId && !!reconciledScope && samePersonalScope(scope, reconciledScope);
   const endAt = performance.now() + 25000;
-  let pullAdvanced = false;
+  let advanced = false;
+  const advance = () => {
+    advanced = true;
+  };
   let startIds: string[] = [];
   let started = false;
+  let initial = false;
   try {
     return await withRosterSyncLock(scope, signal, undefined, async (combined) => {
       if (!navigator.onLine) return 'offline';
       const available = await offlineStorage.getSyncAvailability(scope, Date.now());
-      const ids = await executableIds(scope, combined);
+      const phase = await offlineStorage.getReconciliationPhase(scope);
+      if (!phase) return 'idle';
+      if (phase !== 'complete' && !(await offlineStorage.getInitialWork(scope)).runnable)
+        return 'idle';
+      const ids =
+        phase === 'complete'
+          ? await executableIds(scope, combined)
+          : ([[], []] as [string[], string[]]);
       startIds = qualifiedIds(ids);
-      if (!canPull && !startIds.length) return 'idle';
       if (!available.remaining || Date.now() < available.nextAllowedAt) return 'limit';
       if (!navigator.onLine) return 'offline';
       const cycle = await offlineStorage.beginRosterSyncCycle(scope, Date.now(), combined);
       started = true;
       let lastCycle: 'incomplete' | 'complete' | 'error' = 'error';
       try {
+        if (phase !== 'complete') {
+          initial = true;
+          if (
+            phase === 'inventory' &&
+            (await scanInitialInventory(cycle, combined, advance)) === 'more'
+          )
+            return 'more';
+          const outcome = await applyInitialReconciliation(cycle, combined, advance);
+          return outcome === 'choice' ? 'idle' : 'more';
+        }
         await offlineStorage.updateRosterSyncProgress(cycle, { lastCycle: 'active' });
         const pushed = await pushDocuments(
           cycle,
           ids,
-          canPull ? Math.min(endAt, performance.now() + 10000) : endAt,
-          canPull
+          Math.min(endAt, performance.now() + 10000),
+          true
         );
-        const advance = () => {
-          pullAdvanced = true;
-        };
         const stopped = pushed.find((value) => stopsCycle(value.stop));
         if (stopped) {
           lastCycle = 'incomplete';
           return stopped.stop === 'disabled' ? 'cancelled' : (stopped.stop as RosterCycleOutcome);
         }
-        const pulled = canPull
-          ? await runPhases<RosterPullSummary>(
-              cycle,
-              [
-                (phase) => pullRostersInCycle(cycle, reconciledScope, advance, phase),
-                (phase) => pullCollectionsInCycle(cycle, reconciledScope, phase, advance)
-              ],
-              endAt,
-              false,
-              { applied: 0, unchanged: 0, conflicts: 0, uncertain: 0, stop: 'deadline' }
-            )
-          : [];
+        const pulled = await runPhases<RosterPullSummary>(
+          cycle,
+          [
+            (phase) => pullRostersInCycle(cycle, scope, advance, phase),
+            (phase) => pullCollectionsInCycle(cycle, scope, phase, advance)
+          ],
+          endAt,
+          false,
+          { applied: 0, unchanged: 0, conflicts: 0, uncertain: 0, stop: 'deadline' }
+        );
         const pullStop = pulled.find((value) => stopsCycle(value.stop));
         if (pullStop) {
           lastCycle = 'incomplete';
@@ -256,11 +289,11 @@ export async function runRosterSyncCycle(
           }
         }
         if ([...pushed, ...pulled].some(({ stop }) => stop === 'deadline'))
-          return pullAdvanced && !pushed.some(({ stop }) => stop === 'deadline') ? 'more' : 'retry';
+          return advanced && !pushed.some(({ stop }) => stop === 'deadline') ? 'more' : 'retry';
         return 'idle';
       } finally {
         try {
-          if (!combined.aborted)
+          if (!combined.aborted && phase === 'complete')
             await offlineStorage.updateRosterSyncProgress(cycle, { lastCycle });
         } finally {
           offlineStorage.finishRosterSyncCycle(cycle);
@@ -270,9 +303,18 @@ export async function runRosterSyncCycle(
   } catch (error) {
     if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError'))
       return 'cancelled';
-    if (!navigator.onLine) return 'offline';
+    if (!navigator.onLine || (error instanceof Error && error.message === 'offline'))
+      return 'offline';
+    if (error instanceof Error && error.message === 'connection_required')
+      return 'connection_required';
+    if (initial && error instanceof TypeError) return 'retry';
+    if (
+      (error instanceof RosterReadError || error instanceof CollectionReadError) &&
+      error.code === 'unavailable'
+    )
+      return 'retry';
     if (error instanceof DOMException && error.name === 'TimeoutError') {
-      if (pullAdvanced) return 'more';
+      if (advanced) return 'more';
       if (started && startIds.length > 1) {
         const remaining = await executableIds(scope, signal)
           .then(qualifiedIds)

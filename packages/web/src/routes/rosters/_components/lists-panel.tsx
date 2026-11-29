@@ -1,5 +1,5 @@
 import { RosterSyncStatus } from '@/components/shared/roster-sync-status';
-import { usePersonalSession } from '@/contexts/personal/context';
+import { DocumentEditingPaused, usePersonalSession } from '@/contexts/personal/context';
 import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import React, { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,7 +31,7 @@ interface Props {
 }
 
 const ListsPanel: React.FC<Props> = ({ children }) => {
-  const { scope } = usePersonalSession();
+  const { scope, canEditDocuments } = usePersonalSession();
   const { t } = useTranslation('rosters');
   const { rosters, conflicts, loading, error, deleteRoster, duplicateRoster, refresh } =
     useRosters();
@@ -147,7 +147,7 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
     }
   };
 
-  const toolbar = (
+  const toolbar = canEditDocuments ? (
     <>
       <ImportButton
         onFilesSelected={handleImportRosterFiles}
@@ -159,12 +159,13 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
         {t('pages.new')}
       </Button>
     </>
-  );
+  ) : null;
 
   const body = (
     <div className="flex flex-col gap-4">
       <RosterSyncStatus />
-      {conflicts.length > 0 ? (
+      {!canEditDocuments && <DocumentEditingPaused />}
+      {canEditDocuments && conflicts.length > 0 ? (
         <Alert
           variant="warning"
           title={t('pages.conflictsTitle')}
@@ -206,11 +207,15 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
         <RosterEmptyState
           title={t('pages.empty')}
           dataTestId="empty-rosters"
-          action={{
-            label: t('pages.createAction'),
-            onClick: () => setCreateOpen(true),
-            icon: <Plus size={14} />
-          }}
+          action={
+            canEditDocuments
+              ? {
+                  label: t('pages.createAction'),
+                  onClick: () => setCreateOpen(true),
+                  icon: <Plus size={14} />
+                }
+              : undefined
+          }
         />
       ) : (
         <div
@@ -249,6 +254,7 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
                 viewPath={`/rosters/${roster.id}`}
                 editPath={`/rosters/${roster.id}/details`}
                 noun="roster"
+                readOnly={!canEditDocuments}
                 onDelete={() => handleDeleteRoster(roster.id)}
                 onDuplicate={() => handleDuplicateRoster(roster)}
                 data-testid="roster-card"
@@ -257,8 +263,11 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
           })}
         </div>
       )}
-      <RosterConflictSheet id={conflictId} onClose={closeConflict} />
-      <CreateRosterSheet open={createOpen} onClose={() => setCreateOpen(false)} />
+      <RosterConflictSheet id={canEditDocuments ? conflictId : null} onClose={closeConflict} />
+      <CreateRosterSheet
+        open={canEditDocuments && createOpen}
+        onClose={() => setCreateOpen(false)}
+      />
     </div>
   );
 

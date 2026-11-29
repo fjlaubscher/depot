@@ -1,10 +1,41 @@
 import type {
   depot,
   SyncStoredRoster,
+  SyncStoredCollection,
   RosterRemoteState,
   CollectionRemoteState
 } from '@depot/core';
 import type { PersonalScope } from '../offline-storage';
+export type ReconciliationPhase = 'inventory' | 'apply' | 'complete';
+
+export type ReconciliationDocumentKey = Readonly<{ kind: 'roster' | 'collection'; id: string }>;
+export type InitialInventoryProgress = { cursor: string | null; visited: string[]; done: boolean };
+export type InitialReconciliation = {
+  phase: ReconciliationPhase;
+  inventory?: Partial<Record<ReconciliationDocumentKey['kind'], InitialInventoryProgress>>;
+};
+export type InitialLocalState =
+  | { kind: 'absent' }
+  | { kind: 'marker'; updatedAt: string | null }
+  | { kind: 'document'; roster: SyncStoredRoster }
+  | { kind: 'document'; collection: SyncStoredCollection };
+export type InitialRemoteState = InitialLocalState & { revision: string | null };
+export type InitialConflict = {
+  scope: PersonalScope;
+  key: ReconciliationDocumentKey;
+  version: string;
+  local: InitialLocalState;
+  remote: InitialRemoteState;
+};
+export type InitialDocument = ReconciliationDocumentKey & {
+  remote: InitialRemoteState;
+  etag: string | null;
+  conflict?: Omit<InitialConflict, 'scope' | 'key' | 'remote'>;
+  choice?: 'local' | 'server';
+  write?: { kind: 'upload' } | { kind: 'replay'; operationId: string };
+  done?: true;
+};
+
 export type SyncTransferRecord = {
   revision: string | null;
   pending: { operationId: string; body: string } | null;
@@ -57,6 +88,7 @@ export type CollectionSyncChange =
   | { kind: 'upsert'; collection: depot.StoredCollection }
   | { kind: 'delete'; updatedAt: string | null };
 export type CollectionTransferRecord = SyncTransferRecord & {
+  deletion?: { revision: string; updatedAt: string | null };
   queued?: CollectionSyncChange | null;
   conflict?: CollectionRemoteState;
   remote?: { etag: string; revision: string };

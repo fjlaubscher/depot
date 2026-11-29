@@ -9,7 +9,7 @@ import { offlineStorage } from '@/data/offline-storage';
 import { runPersonalTask } from '@/data/personal-session';
 import type { CollectionConflictSnapshot, RosterConflictChoice } from '@/data/sync/types';
 
-function Summary({
+export function CollectionConflictSummary({
   collection,
   updatedAt,
   title
@@ -146,12 +146,12 @@ export function CollectionConflictSheet({
         {remote && (
           <>
             <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-              <Summary
+              <CollectionConflictSummary
                 collection={local}
                 updatedAt={snapshot ? localModificationDate(snapshot) : undefined}
                 title={t('conflicts.local', { ns: 'rosters' })}
               />
-              <Summary
+              <CollectionConflictSummary
                 collection={server}
                 updatedAt={
                   server?.updatedAt ?? ('updatedAt' in remote ? remote.updatedAt : undefined)

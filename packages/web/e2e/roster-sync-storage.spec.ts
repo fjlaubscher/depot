@@ -228,6 +228,8 @@ test('new database queues only owned mutations and keeps newer edits through eve
       assert(!(await read('rosterSync', ['a', 1, 'r'])), 'anonymous mutation queued');
       await s.beginPersonalTransition(initial, 'attach');
       const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled(scope);
       assert(!(await s.getRosterSync('r', scope)), 'attachment invented work');
       await s.saveRoster({ ...roster, name: 'A' }, scope);
       await s.saveRoster({ ...roster, name: 'B' }, scope);
@@ -334,6 +336,8 @@ test('mutations wait for commit, roll back together, reject stale preparation an
       const initial = await s.getPersonalState();
       await s.beginPersonalTransition(initial, 'attach');
       const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled(scope);
       const original = IDBObjectStore.prototype.put;
       let committed = false;
       IDBObjectStore.prototype.put = function (...args) {
@@ -452,6 +456,8 @@ test('two tabs preserve uncertain attempts, deletions and conflict work; disconn
       const initial = await s.getPersonalState();
       await s.beginPersonalTransition(initial, 'attach');
       const scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+      const syncFixtures = '/e2e/sync-fixtures.ts';
+      await (await import(syncFixtures)).markReconciled(scope);
       await s.saveRoster(roster, scope);
       const record = await s.getRosterSync('r', scope);
       const body = JSON.stringify({
@@ -681,8 +687,14 @@ for (const mode of ['save', 'stored', 'legacy']) {
           const initial = await s.getPersonalState();
           await s.beginPersonalTransition(initial, 'attach');
           scope = await s.finishPersonalTransition(initial, 'attach', 'a', 'google');
+          const syncFixtures = '/e2e/sync-fixtures.ts';
+          await (await import(syncFixtures)).markReconciled(scope);
           local.units[0].datasheet = { ...unit.datasheet, wargear: [weapon], abilities: [ability] };
           await s.saveRoster(local, scope);
+        } else {
+          await s.getPersonalState();
+          const syncFixtures = '/e2e/sync-fixtures.ts';
+          await (await import(syncFixtures)).markReconciled(scope);
         }
         const record = await s.getRosterSync('r', scope);
         const body = JSON.stringify({

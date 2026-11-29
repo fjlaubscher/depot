@@ -918,6 +918,12 @@ describe('personal state transactions', () => {
     read.onerror();
     await rejected;
   });
+  it('requires reconciliation for an existing attachment without proof', async () => {
+    const phase = storage.getReconciliationPhase({ accountId: 'a', generation: 1 });
+    await vi.waitFor(() => expect(read.onsuccess).toBeTypeOf('function'));
+    read.onsuccess();
+    await expect(phase).resolves.toBe('inventory');
+  });
   it('waits for transaction completion before finishing account binding', async () => {
     let settled = false;
     const pending = storage
@@ -981,7 +987,7 @@ describe('personal state transactions', () => {
     read.result = { accountId: 'a', generation: 1, transitionId: null };
     read.onsuccess();
     expect(put).not.toHaveBeenCalled();
-    expect(tx.abort).toHaveBeenCalled();
+    await vi.waitFor(() => expect(tx.abort).toHaveBeenCalled());
     tx.onabort();
     await rejected;
   });
@@ -1072,7 +1078,11 @@ describe('manual backup commit boundary', () => {
                       ? structuredClone(record)
                       : store === 'syncControl' && key === 'current'
                         ? { transferGeneration }
-                        : undefined;
+                        : store === 'syncControl' &&
+                            Array.isArray(key) &&
+                            key[0] === 'initial-reconciliation'
+                          ? { phase: 'complete' }
+                          : undefined;
             request.onsuccess?.();
           });
           return request;
