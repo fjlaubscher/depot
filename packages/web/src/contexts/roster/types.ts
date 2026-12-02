@@ -43,6 +43,7 @@ type Payload<T extends RosterAction['type']> = Extract<RosterAction, { type: T }
 
 export interface RosterContextValue {
   state: RosterState;
+  flushRoster: () => Promise<void>;
   /** Returns the generated roster id. */
   createRoster: (payload: Omit<Payload<'CREATE_ROSTER'>, 'id'>) => string;
   updateRosterDetails: (payload: Payload<'UPDATE_DETAILS'>) => void;

@@ -10,9 +10,9 @@ export const useAsync = <T>(fn: () => Promise<T>, deps: unknown[]) => {
   const [error, setError] = useState<string | null>(null);
   const runId = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const run = useCallback(async (silent: boolean) => {
     const id = ++runId.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const result = await fn();
@@ -28,11 +28,14 @@ export const useAsync = <T>(fn: () => Promise<T>, deps: unknown[]) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 
+  const refresh = useCallback(() => run(false), [run]);
+  const refreshSilently = useCallback(() => run(true), [run]);
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  return { data, setData, loading, error, refresh };
+  return { data, setData, loading, error, refresh, refreshSilently };
 };
 
 export default useAsync;

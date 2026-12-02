@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import type { ErrorInfo, ReactNode } from 'react';
 import AppLayout from '@/components/layout';
 import { ErrorState } from '@/components/ui';
-import { Sentry } from '@/sentry';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -36,7 +35,9 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBound
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Error caught by boundary:', error, errorInfo);
-    Sentry.captureException(error, { extra: { componentStack: errorInfo.componentStack } });
+    void import('@/sentry').then(({ Sentry }) =>
+      Sentry.captureException(error, { extra: { componentStack: errorInfo.componentStack } })
+    );
   }
 
   render() {

@@ -1,3 +1,5 @@
+import { DocumentEditingPaused, usePersonalSession } from '@/contexts/personal/context';
+import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import { useMemo, useState } from 'react';
 import type { FC } from 'react';
 import { useParams } from 'react-router-dom';
@@ -33,6 +35,7 @@ import StratagemsTab from './_components/stratagems-tab';
 import { useScrollToHash } from '@/hooks/use-scroll-to-hash';
 
 const RosterView: FC = () => {
+  const { scope, canEditDocuments } = usePersonalSession();
   const { t } = useTranslation('common');
   const { t: rosterT, i18n } = useTranslation('rosters');
   const { state: roster, setRoster } = useRoster();
@@ -97,29 +100,33 @@ const RosterView: FC = () => {
 
     setRefreshingRoster(true);
     try {
-      const result = await refreshRosterDataWithReport({
-        roster,
-        currentDataVersion,
-        getDatasheet,
-        getFactionManifest
-      });
+      await runPersonalTask(scope!, async () => {
+        const result = await refreshRosterDataWithReport({
+          roster,
+          currentDataVersion,
+          getDatasheet,
+          getFactionManifest
+        });
 
-      setRoster(result.roster);
-      const rebindNote = formatRebindSummaryMessage(result.summary);
-      showToast({
-        title: rosterT('notifications.updated'),
-        message: rebindNote
-          ? `${rosterT('notifications.refreshed')} ${rebindNote}`
-          : rosterT('notifications.refreshedWahapedia'),
-        type: rebindNote ? 'warning' : 'success'
+        setRoster(result.roster);
+        const rebindNote = formatRebindSummaryMessage(result.summary);
+        isCurrentPersonalScope(scope!) &&
+          showToast({
+            title: rosterT('notifications.updated'),
+            message: rebindNote
+              ? `${rosterT('notifications.refreshed')} ${rebindNote}`
+              : rosterT('notifications.refreshedWahapedia'),
+            type: rebindNote ? 'warning' : 'success'
+          });
       });
     } catch (error) {
       console.error('Failed to refresh roster data', error);
-      showToast({
-        title: rosterT('notifications.refreshFailed'),
-        message: rosterT('notifications.refreshError'),
-        type: 'error'
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          title: rosterT('notifications.refreshFailed'),
+          message: rosterT('notifications.refreshError'),
+          type: 'error'
+        });
     } finally {
       setRefreshingRoster(false);
     }
@@ -214,6 +221,7 @@ const RosterView: FC = () => {
           icon: <Pencil size={16} />,
           onClick: () => navigate(`/rosters/${roster.id}/edit`),
           ariaLabel: rosterT('pages.editUnits'),
+          disabled: !canEditDocuments,
           'data-testid': 'manage-units-button'
         },
         {
@@ -224,18 +232,21 @@ const RosterView: FC = () => {
         }
       ]}
       footer={
-        <Button
-          variant="secondary"
-          fullWidth
-          onClick={handleExportJson}
-          data-testid="export-button"
-        >
-          <Download size={16} />
-          {rosterT('pages.export')}
-        </Button>
+        <div className="flex flex-col gap-2">
+          <Button
+            variant="secondary"
+            fullWidth
+            onClick={handleExportJson}
+            data-testid="export-button"
+          >
+            <Download size={16} />
+            {rosterT('pages.export')}
+          </Button>
+        </div>
       }
     >
       <div className="flex flex-col gap-3">
+        {!canEditDocuments && <DocumentEditingPaused />}
         <div className="surface-card p-3">
           <RosterHeader roster={roster} />
         </div>
@@ -247,7 +258,7 @@ const RosterView: FC = () => {
               <Button
                 variant="secondary"
                 onClick={() => void handleRefreshRosterData()}
-                disabled={refreshingRoster}
+                disabled={refreshingRoster || !canEditDocuments}
                 data-testid="refresh-roster-data"
                 className="inline-flex items-center gap-2"
               >

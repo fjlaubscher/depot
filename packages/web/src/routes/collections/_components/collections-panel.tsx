@@ -1,15 +1,24 @@
-import React, { useMemo, useState, type ReactNode } from 'react';
+import { DocumentEditingPaused, usePersonalSession } from '@/contexts/personal/context';
+import {
+  runPersonalTask,
+  isCurrentPersonalScope,
+  subscribeSyncState
+} from '@/data/personal-session';
+import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import type { depot } from '@depot/core';
 
+import { RosterSyncStatus } from '@/components/shared/roster-sync-status';
+import useAsync from '@/hooks/use-async';
+import { CollectionConflictSheet } from './collection-conflict-sheet';
 import { useCollections } from '@/hooks/use-collections';
 import { useFactionsContext } from '@/contexts/factions/context';
 import { useToast } from '@/contexts/toast/context';
 import { Alert, Button, Loader, ErrorState } from '@/components/ui';
 import LibraryCard from '@/components/shared/library-card';
 import { RosterEmptyState } from '@/components/shared/roster';
-import { offlineStorage } from '@/data/offline-storage';
+import { offlineStorage, samePersonalScope, type PersonalScope } from '@/data/offline-storage';
 import { calculateCollectionPoints } from '@depot/core/utils/collection';
 import { getCollectionsSnapshotCopy, getReadyPercent } from '@/utils/collection';
 import {
@@ -23,6 +32,7 @@ import CreateCollectionSheet from './create-collection-sheet';
 type Slots = { toolbar: ReactNode; body: ReactNode };
 
 const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({ children }) => {
+  const { scope, canEditDocuments } = usePersonalSession();
   const { t } = useTranslation(['collections', 'rosters']);
   const { collections, loading, error, refresh } = useCollections();
   const { dataVersion, getDatasheet, getFactionManifest } = useFactionsContext();
@@ -35,81 +45,127 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
   );
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [selected, setSelected] = useState<{ id: string; scope: PersonalScope } | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const { data: conflictData, refreshSilently: refreshConflicts } = useAsync(
+    async () => ({
+      scope,
+      entries: scope?.accountId
+        ? await runPersonalTask(scope, () => offlineStorage.getCollectionConflicts(scope))
+        : []
+    }),
+    [scope]
+  );
+  useEffect(
+    () =>
+      subscribeSyncState(() => {
+        if (scope?.accountId && isCurrentPersonalScope(scope)) void refreshConflicts();
+      }),
+    [refreshConflicts, scope]
+  );
+
+  const conflicts =
+    scope && conflictData?.scope && samePersonalScope(scope, conflictData.scope)
+      ? conflictData.entries
+      : [];
+  const selectedId =
+    scope && selected && samePersonalScope(scope, selected.scope) ? selected.id : null;
+  const closeConflict = () => {
+    setSelected(null);
+    requestAnimationFrame(() => {
+      if (trigger.current?.isConnected) trigger.current.focus();
+      else
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="import-collection-button"]')
+          ?.focus();
+    });
+  };
 
   const handleDelete = async (collectionId: string) => {
     try {
-      await offlineStorage.deleteCollection(collectionId);
-      await refresh();
-      showToast({
-        type: 'success',
-        title: t('notifications.deleted'),
-        message: t('notifications.deletedMessage')
+      await runPersonalTask(scope!, async () => {
+        await offlineStorage.deleteCollection(collectionId, scope!);
+        await refresh();
+        isCurrentPersonalScope(scope!) &&
+          showToast({
+            type: 'success',
+            title: t('notifications.deleted'),
+            message: t('notifications.deletedMessage')
+          });
       });
     } catch (err) {
       console.error('Failed to delete collection', err);
-      showToast({
-        type: 'error',
-        title: t('notifications.deleteFailed'),
-        message: t('notifications.deleteError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.deleteFailed'),
+          message: t('notifications.deleteError')
+        });
     }
   };
 
   const handleDuplicate = async (collection: depot.Collection) => {
     try {
-      const currentDataVersion = dataVersion ?? null;
-      const duplicated: depot.Collection = {
-        ...collection,
-        id: crypto.randomUUID(),
-        name: t('copyName', { name: collection.name }),
-        items: collection.items.map((item) => ({ ...item, id: crypto.randomUUID() })),
-        dataVersion: currentDataVersion ?? collection.dataVersion ?? null,
-        points: { current: calculateCollectionPoints(collection) }
-      };
+      await runPersonalTask(scope!, async () => {
+        const currentDataVersion = dataVersion ?? null;
+        const duplicated: depot.Collection = {
+          ...collection,
+          id: crypto.randomUUID(),
+          name: t('copyName', { name: collection.name }),
+          items: collection.items.map((item) => ({ ...item, id: crypto.randomUUID() })),
+          dataVersion: currentDataVersion ?? collection.dataVersion ?? null,
+          points: { current: calculateCollectionPoints(collection) }
+        };
 
-      await offlineStorage.saveCollection(duplicated);
-      await refresh();
+        await offlineStorage.saveCollection(duplicated, scope!);
+        await refresh();
 
-      showToast({
-        type: 'success',
-        title: t('notifications.duplicated'),
-        message: t('notifications.duplicatedMessage', { name: duplicated.name })
+        isCurrentPersonalScope(scope!) &&
+          showToast({
+            type: 'success',
+            title: t('notifications.duplicated'),
+            message: t('notifications.duplicatedMessage', { name: duplicated.name })
+          });
       });
     } catch (err) {
       console.error('Failed to duplicate collection', err);
-      showToast({
-        type: 'error',
-        title: t('notifications.duplicateFailed'),
-        message: t('notifications.duplicateError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.duplicateFailed'),
+          message: t('notifications.duplicateError')
+        });
     }
   };
 
   const handleImportCollectionFiles = async (files: File[]) => {
     try {
-      const result = await importCollectionsFromFiles(files, {
-        dataVersion: dataVersion ?? null,
-        getDatasheet,
-        getFactionManifest,
-        saveCollection: (collection) => offlineStorage.saveCollection(collection)
+      await runPersonalTask(scope!, async () => {
+        const result = await importCollectionsFromFiles(files, {
+          dataVersion: dataVersion ?? null,
+          getDatasheet,
+          getFactionManifest,
+          saveCollection: (collection) => offlineStorage.saveCollection(collection, scope!)
+        });
+
+        if (result.imported.length > 0) {
+          await refresh();
+        }
+
+        isCurrentPersonalScope(scope!) && showToast(formatCollectionImportToast(result));
       });
-
-      if (result.imported.length > 0) {
-        await refresh();
-      }
-
-      showToast(formatCollectionImportToast(result));
     } catch (err) {
       console.error('Failed to import collections', err);
-      showToast({
-        type: 'error',
-        title: t('import.failed'),
-        message: t('import.error')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('import.failed'),
+          message: t('import.error')
+        });
     }
   };
 
-  const toolbar = (
+  const toolbar = canEditDocuments ? (
     <>
       <ImportButton
         multiple
@@ -126,10 +182,38 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
         {t('pages.new', { ns: 'rosters' })}
       </Button>
     </>
-  );
+  ) : null;
 
   const body = (
     <div className="flex flex-col gap-4">
+      <RosterSyncStatus />
+      {!canEditDocuments && <DocumentEditingPaused />}
+      {canEditDocuments && conflicts.length > 0 && (
+        <Alert
+          variant="warning"
+          title={t('pages.conflictsTitle', { ns: 'rosters' })}
+          data-testid="collection-conflicts-notice"
+        >
+          <div className="flex flex-col gap-2">
+            <p className="text-sm">{t('conflicts.message')}</p>
+            {conflicts.map(({ id, local, record }) => (
+              <Button
+                key={id}
+                variant="secondary"
+                className="h-auto min-h-11 whitespace-normal break-words py-2"
+                onClick={(event) => {
+                  trigger.current = event.currentTarget;
+                  setSelected({ id, scope: scope! });
+                }}
+              >
+                {t('conflicts.examine', { ns: 'rosters' })} ·{' '}
+                {local?.name ??
+                  ('collection' in record.conflict ? record.conflict.collection.name : id)}
+              </Button>
+            ))}
+          </div>
+        </Alert>
+      )}
       {hasStaleCollections ? (
         <Alert variant="info" title={t('pages.staleLists')} data-testid="stale-collections-notice">
           <p className="text-sm">{t('pages.staleListsMessage')}</p>
@@ -145,11 +229,15 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
         <RosterEmptyState
           title={t('pages.empty')}
           dataTestId="empty-collections"
-          action={{
-            label: t('pages.createAction'),
-            onClick: () => setCreateOpen(true),
-            icon: <Plus size={14} />
-          }}
+          action={
+            canEditDocuments
+              ? {
+                  label: t('pages.createAction'),
+                  onClick: () => setCreateOpen(true),
+                  icon: <Plus size={14} />
+                }
+              : undefined
+          }
         />
       ) : (
         <div className="flex flex-col gap-4">
@@ -186,6 +274,7 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
                   viewPath={`/collections/${collection.id}`}
                   editPath={`/collections/${collection.id}`}
                   noun="collection"
+                  readOnly={!canEditDocuments}
                   onDelete={() => handleDelete(collection.id)}
                   onDuplicate={() => handleDuplicate(collection)}
                   data-testid={`collection-card-${collection.id}`}
@@ -195,7 +284,18 @@ const CollectionsPanel: React.FC<{ children: (slots: Slots) => ReactNode }> = ({
           </div>
         </div>
       )}
-      <CreateCollectionSheet open={createOpen} onClose={() => setCreateOpen(false)} />
+      {canEditDocuments && selectedId !== null && (
+        <CollectionConflictSheet
+          key={selectedId}
+          snapshot={conflicts.find(({ id }) => id === selectedId) ?? null}
+          onClose={closeConflict}
+          refresh={refreshConflicts}
+        />
+      )}
+      <CreateCollectionSheet
+        open={canEditDocuments && createOpen}
+        onClose={() => setCreateOpen(false)}
+      />
     </div>
   );
 

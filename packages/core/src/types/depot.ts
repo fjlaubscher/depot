@@ -199,6 +199,8 @@ export interface Index {
 export type Theme = 'system' | 'light' | 'dark';
 
 export interface Settings {
+  syncEnabled?: boolean;
+  syncProvider?: 'keycloak' | 'google';
   showForgeWorld?: boolean;
   showLegends?: boolean;
   showUnaligned?: boolean;

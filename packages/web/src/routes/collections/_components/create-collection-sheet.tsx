@@ -1,3 +1,5 @@
+import { usePersonalSession } from '@/contexts/personal/context';
+import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from '@/lib/navigation';
@@ -16,6 +18,7 @@ interface Props {
 }
 
 const CreateCollectionForm: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { scope } = usePersonalSession();
   const { t } = useTranslation(['collections', 'common', 'rosters']);
   const navigate = useNavigate();
   const { showToast } = useToast();
@@ -29,11 +32,12 @@ const CreateCollectionForm: React.FC<{ onClose: () => void }> = ({ onClose }) =>
     e.preventDefault();
     const faction = factions?.find((f) => f.slug === factionSlug);
     if (!name.trim() || !faction) {
-      showToast({
-        type: 'error',
-        title: t('form.missingInfo'),
-        message: t('form.required')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('form.missingInfo'),
+          message: t('form.required')
+        });
       return;
     }
 
@@ -49,16 +53,20 @@ const CreateCollectionForm: React.FC<{ onClose: () => void }> = ({ onClose }) =>
     };
 
     try {
-      await offlineStorage.saveCollection(collection);
-      onClose();
-      navigate(`/collections/${collection.id}`);
+      await runPersonalTask(scope!, async () => {
+        await offlineStorage.saveCollection(collection, scope!);
+        if (!isCurrentPersonalScope(scope!)) return;
+        onClose();
+        navigate(`/collections/${collection.id}`);
+      });
     } catch (error) {
       console.error('Failed to create collection', error);
-      showToast({
-        type: 'error',
-        title: t('error.label', { ns: 'common' }),
-        message: t('notifications.createError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('error.label', { ns: 'common' }),
+          message: t('notifications.createError')
+        });
     }
   };
 

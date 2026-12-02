@@ -51,5 +51,77 @@
     "label": "Storage used",
     "used": "{{usage}} MB used",
     "quota": "{{usage}} MB used of {{quota}} MB available"
+  },
+  "sync": {
+    "disconnectUnconfirmed": "Signed out. Some changes could not be confirmed on the server.",
+    "title": "Synchronization",
+    "local": "Your data stays on this device. Local use remains available.",
+    "unconfigured": "Account connection is not configured.",
+    "disabled": "Account connection is disabled.",
+    "connecting": "Connecting…",
+    "google": "Confirm sign-in with Google if a confirmation is shown.",
+    "connected": "Connected.",
+    "required": "Connection required.",
+    "error": "Connection failed. You can try again.",
+    "connect": "Connect",
+    "disable": "Disable",
+    "disconnect": "Disconnect",
+    "errors": {
+      "login": "Unable to connect. Please try again.",
+      "identity": "Your identity could not be verified. Please reconnect.",
+      "storage": "Unable to save your choice. No connection was confirmed.",
+      "logout": "Disconnected locally. The provider session may still be open.",
+      "account": "Sign out before using another account.",
+      "transition": "Local saving could not finish. Check the other tabs, then try again."
+    },
+    "saving": "Saving locally",
+    "retry": "Retry",
+    "kept": "Your data stays on this device.",
+    "loadError": "Local data could not be opened. Close other Muster tabs, then retry."
+  },
+  "reconciliation": {
+    "editingTitle": "Editing paused",
+    "editingPaused": "You can view and export your lists and collections. Editing will resume after the first sync.",
+    "pending": "Lists and collections are awaiting their first sync.",
+    "choices_one": "{{count}} version to choose before the first sync can finish.",
+    "choices_other": "{{count}} versions to choose before the first sync can finish.",
+    "roster": "Compare list · {{name}}",
+    "collection": "Compare collection · {{name}}",
+    "keepServer": "Keep server version",
+    "compare": "Choose which version to keep",
+    "saved": "Choice saved. It will be applied during the next available cycle.",
+    "stale": "The comparison changed. Review the latest versions before choosing.",
+    "gone": "This comparison no longer needs a choice.",
+    "error": "Could not load or save the comparison.",
+    "local": {
+      "keep": "Keep this document on the device and send it to the server.",
+      "delete": "Keep the local deletion and apply it to the server."
+    },
+    "server": {
+      "keep": "Use the server document on this device.",
+      "delete": "Apply the server deletion to this device."
+    }
+  },
+  "rosterSync": {
+    "status": {
+      "loading": "Loading sync status…",
+      "disabled": "Synchronization disabled",
+      "connection_required": "Connection required",
+      "offline": "Offline",
+      "waiting": "Waiting to sync",
+      "syncing": "Synchronization in progress",
+      "error": "Synchronization failed",
+      "conflict": "Conflicts to resolve",
+      "synced": "Synced",
+      "idle": "Ready to sync"
+    },
+    "remaining_zero": "No cycles remaining in this browser",
+    "remaining_one": "{{count}} cycle remaining in this browser",
+    "remaining_other": "{{count}} cycles remaining in this browser",
+    "next": "Next cycle available {{date}}",
+    "availableNow": "A cycle is available now",
+    "retry": "Retry scheduled for {{date}}",
+    "lastExchange": "Last confirmed exchange {{date}}",
+    "noExchange": "No successful exchanges yet"
   }
 }

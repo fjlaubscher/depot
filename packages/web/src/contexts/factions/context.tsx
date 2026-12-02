@@ -37,12 +37,8 @@ export const FactionsProvider: FC<FactionsProviderProps> = ({ children }) => {
     try {
       await offlineStorage.clearFactionData();
     } catch (clearError) {
-      console.warn('Failed to clear cached faction data, attempting full reset.', clearError);
-      try {
-        await offlineStorage.destroy();
-      } catch (destroyError) {
-        console.error('Failed to reset offline storage.', destroyError);
-      }
+      console.warn('Failed to clear cached faction data.', clearError);
+      throw clearError;
     }
   }, []);
 

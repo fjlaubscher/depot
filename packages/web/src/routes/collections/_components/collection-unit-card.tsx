@@ -13,6 +13,7 @@ interface CollectionUnitCardProps {
   collectionId: string;
   onRemove: (unitId: string) => void;
   onDuplicate: (unit: depot.RosterUnit) => void;
+  readOnly?: boolean;
   state?: depot.CollectionUnitState;
   dataTestId?: string;
 }
@@ -22,6 +23,7 @@ const CollectionUnitCard: React.FC<CollectionUnitCardProps> = ({
   collectionId,
   onRemove,
   onDuplicate,
+  readOnly = false,
   state,
   dataTestId
 }) => {
@@ -45,6 +47,7 @@ const CollectionUnitCard: React.FC<CollectionUnitCardProps> = ({
           event.stopPropagation();
           onDuplicate(unit);
         }}
+        disabled={readOnly}
         aria-label={t('units.duplicate', { ns: 'rosters' })}
         variant="ghost"
         size="sm"
@@ -57,6 +60,7 @@ const CollectionUnitCard: React.FC<CollectionUnitCardProps> = ({
           event.stopPropagation();
           onRemove(unit.id);
         }}
+        disabled={readOnly}
         aria-label={t('units.remove')}
         variant="ghost"
         size="sm"
@@ -82,7 +86,7 @@ const CollectionUnitCard: React.FC<CollectionUnitCardProps> = ({
       id={`collection-unit-${unit.id}`}
       unit={unit}
       actions={actions}
-      onClick={handleCardClick}
+      onClick={readOnly ? undefined : handleCardClick}
       state={state}
       dataTestId={dataTestId}
       showWargearSummary={!isExpanded}

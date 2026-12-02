@@ -43,6 +43,7 @@ describe('CollectionsPage', () => {
     expect(screen.getByTestId('import-collection-button')).toBeInTheDocument();
     expect(screen.getByTestId('create-collection-button')).toBeInTheDocument();
     expect(screen.getByTestId('empty-collections')).toBeInTheDocument();
+    expect(screen.getByTestId('roster-sync-status')).toHaveAttribute('role', 'status');
   });
 
   it('updates the shared import action and navigation when the language changes', async () => {
@@ -90,7 +91,8 @@ describe('CollectionsPage', () => {
     );
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith(
-        expect.objectContaining({ name: `Mes Tyranides ${suffix}` })
+        expect.objectContaining({ name: `Mes Tyranides ${suffix}` }),
+        { accountId: null, generation: 0 }
       )
     );
     await act(() => i18n.changeLanguage(language === 'fr' ? 'en' : 'fr'));

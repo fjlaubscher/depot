@@ -37,7 +37,8 @@ it('keeps name and faction on language change and saves unchanged user input', a
   fireEvent.click(screen.getByTestId('create-collection-submit'));
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'Mes Tyranides', factionSlug: mockFactionIndex.slug })
+      expect.objectContaining({ name: 'Mes Tyranides', factionSlug: mockFactionIndex.slug }),
+      { accountId: null, generation: 0 }
     )
   );
   save.mockRestore();

@@ -1,3 +1,5 @@
+import { usePersonalSession } from '@/contexts/personal/context';
+import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import { useCallback } from 'react';
 import type { depot } from '@depot/core';
 
@@ -14,7 +16,11 @@ interface UseBookmarks {
 }
 
 function useBookmarks(): UseBookmarks {
-  const { data, loading, error, refresh } = useAsync(() => offlineStorage.getBookmarks(), []);
+  const { scope } = usePersonalSession();
+  const { data, loading, error, refresh } = useAsync(
+    () => runPersonalTask(scope!, () => offlineStorage.getBookmarks()),
+    [scope]
+  );
 
   const bookmarks = data ?? [];
 
@@ -24,12 +30,13 @@ function useBookmarks(): UseBookmarks {
   );
 
   const toggleBookmark = useCallback(
-    async (bookmark: depot.Bookmark) => {
-      const nextBookmarked = await offlineStorage.toggleBookmark(bookmark);
-      await refresh();
-      return nextBookmarked;
-    },
-    [refresh]
+    (bookmark: depot.Bookmark) =>
+      runPersonalTask(scope!, async () => {
+        const nextBookmarked = await offlineStorage.toggleBookmark(bookmark, scope!);
+        if (isCurrentPersonalScope(scope!)) await refresh();
+        return nextBookmarked;
+      }),
+    [refresh, scope]
   );
 
   return {

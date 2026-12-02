@@ -1,4 +1,7 @@
+import { useRosterSync } from '@/hooks/use-roster-sync';
+import * as personal from '@/contexts/personal/context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { depot } from '@depot/core';
 import { TestWrapper } from '@/test/test-utils';
@@ -8,7 +11,17 @@ import Settings from './index';
 import { useFactionsContext } from '@/contexts/factions/context';
 import { initialFactionsState } from '@/contexts/factions/reducer';
 import { useSettingsContext } from '@/contexts/settings/context';
+import * as auth from '@/auth';
+import * as google from '@/auth/google';
+import GoogleSignIn from './_components/google-sign-in';
 import ToastContainer from '@/components/ui/toast-container';
+
+vi.mock('@/auth', async (original) => ({
+  ...(await original<typeof import('@/auth')>()),
+  authProvider: 'google'
+}));
+vi.mock('@/auth/google', { spy: true });
+vi.mock('@/hooks/use-roster-sync', { spy: true });
 
 vi.mock('@/contexts/factions/context', { spy: true });
 vi.mock('@/contexts/settings/context', { spy: true });
@@ -28,6 +41,19 @@ describe('Settings language', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('restores and consumes the disconnect warning after provider redirection', async () => {
+    sessionStorage.setItem('depot-sync-disconnect-unconfirmed', '1');
+    render(
+      <TestWrapper>
+        <Settings />
+      </TestWrapper>
+    );
+    expect(
+      await screen.findByText('Signed out. Some changes could not be confirmed on the server.')
+    ).toHaveAttribute('role', 'alert');
+    expect(sessionStorage.getItem('depot-sync-disconnect-unconfirmed')).toBeNull();
   });
 
   it('labels the native selector and preserves preferences while switching languages immediately', async () => {
@@ -222,4 +248,255 @@ describe('Settings translations', () => {
       )
     ).toBeInTheDocument();
   });
+});
+
+describe('Settings authentication', () => {
+  afterEach(() => vi.restoreAllMocks());
+  it.each(['fr', 'en'])(
+    'renders Google during connection and cleans it up in %s',
+    async (language) => {
+      await i18n.changeLanguage(language);
+      let state: auth.AuthState = {
+        status: 'disabled',
+        enabled: false,
+        identity: null,
+        error: null
+      };
+      vi.spyOn(auth, 'getAuthState').mockImplementation(() => state);
+      vi.spyOn(auth, 'initializeAuth').mockResolvedValue(undefined);
+      const connect = vi.spyOn(auth, 'connect').mockResolvedValue(undefined);
+      const cleaned = vi.fn();
+      vi.spyOn(google, 'renderGoogleButton').mockImplementation((container) => {
+        const button = document.createElement('button');
+        button.textContent = 'Google';
+        container.append(button);
+        return () => {
+          cleaned();
+          container.replaceChildren();
+        };
+      });
+      const view = render(<Settings />, { wrapper: TestWrapper });
+      expect(screen.queryByRole('button', { name: 'Google' })).not.toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole('button', { name: language === 'fr' ? 'Se connecter' : 'Connect' })
+      );
+      expect(connect).toHaveBeenCalledOnce();
+      state = { ...state, status: 'connecting' };
+      view.rerender(<Settings />);
+      const button = screen.getByRole('button', { name: 'Google' });
+      button.focus();
+      expect(button).toHaveFocus();
+      state = { ...state, status: 'connected', enabled: true };
+      view.rerender(<Settings />);
+      expect(cleaned).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('button', { name: 'Google' })).not.toBeInTheDocument();
+      state = { ...state, status: 'required', identity: null };
+      view.rerender(<Settings />);
+      expect(screen.getByTestId('sync-status')).toHaveTextContent(
+        language === 'fr' ? 'Connexion nécessaire' : 'Connection required'
+      );
+      state = { ...state, status: 'error', error: 'login' };
+      view.rerender(<Settings />);
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    }
+  );
+  it('cleans each Google button mount under StrictMode', () => {
+    const cleanup = vi.fn();
+    vi.spyOn(google, 'renderGoogleButton').mockReturnValue(cleanup);
+    const view = render(
+      <StrictMode>
+        <GoogleSignIn />
+      </StrictMode>
+    );
+    expect(google.renderGoogleButton).toHaveBeenCalledTimes(2);
+    expect(cleanup).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+  });
+  it.each(['en', 'fr'])(
+    'shows accessible session controls and all states in %s',
+    async (language) => {
+      await i18n.changeLanguage(language);
+      let state: auth.AuthState = {
+        status: 'unconfigured',
+        enabled: false,
+        identity: null,
+        error: null
+      };
+      vi.spyOn(auth, 'getAuthState').mockImplementation(() => state);
+      for (const command of ['connect', 'disable', 'disconnect'] as const)
+        vi.spyOn(auth, command).mockResolvedValue(undefined);
+      vi.spyOn(auth, 'initializeAuth').mockResolvedValue(undefined);
+      const view = render(<Settings />, { wrapper: TestWrapper });
+      const label = language === 'fr' ? 'Se connecter' : 'Connect';
+      expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument();
+      for (const status of ['disabled', 'connecting', 'connected', 'required', 'error'] as const) {
+        state = { ...state, status, enabled: status === 'connected' || status === 'required' };
+        view.rerender(<Settings />);
+        expect(screen.getByTestId('sync-status')).toHaveAttribute('role', 'status');
+        if (status === 'connecting')
+          expect(screen.getByRole('button', { name: label })).toBeDisabled();
+        if (status === 'connected') {
+          expect(
+            screen.getByText(language === 'fr' ? 'Connecté.' : 'Connected.')
+          ).toBeInTheDocument();
+          for (const [name, command] of [
+            [language === 'fr' ? 'Désactiver' : 'Disable', 'disable'],
+            [language === 'fr' ? 'Se déconnecter' : 'Disconnect', 'disconnect']
+          ] as const) {
+            const button = screen.getByRole('button', { name });
+            button.focus();
+            expect(button).toHaveFocus();
+            await act(async () => fireEvent.click(button));
+            expect(auth[command]).toHaveBeenCalledOnce();
+          }
+        } else if (status !== 'connecting') {
+          await act(async () => fireEvent.click(screen.getByRole('button', { name: label })));
+        }
+      }
+      expect(auth.connect).toHaveBeenCalledTimes(3);
+      state = { ...state, status: 'disabled', error: 'logout' };
+      view.rerender(<Settings />);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        language === 'fr' ? 'fournisseur' : 'provider'
+      );
+    }
+  );
+});
+
+it('offers detach retry while disabled with a durable owner and disables controls while saving', async () => {
+  vi.spyOn(auth, 'getAuthState').mockReturnValue({
+    status: 'disabled',
+    enabled: false,
+    identity: null,
+    error: 'storage'
+  });
+  vi.spyOn(auth, 'initializeAuth').mockResolvedValue(undefined);
+  const disconnect = vi.spyOn(auth, 'disconnect').mockResolvedValue(undefined);
+  const session = vi
+    .spyOn(personal, 'usePersonalSession')
+    .mockReturnValue({
+      status: 'ready',
+      scope: { accountId: 'a', generation: 1 },
+      error: null,
+      canEditDocuments: false
+    });
+  const view = render(<Settings />, { wrapper: TestWrapper });
+  const retry = screen.getByRole('button', { name: 'Disconnect' });
+  expect(retry).toBeEnabled();
+  await act(async () => fireEvent.click(retry));
+  expect(disconnect).toHaveBeenCalledOnce();
+  session.mockReturnValue({
+    status: 'pausing',
+    scope: { accountId: 'a', generation: 1 },
+    error: null,
+    canEditDocuments: false
+  });
+  view.rerender(<Settings />);
+  expect(screen.getByTestId('sync-status')).toHaveTextContent('Saving locally');
+  expect(screen.getByRole('button', { name: 'Disconnect' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Connect' })).toBeDisabled();
+  vi.restoreAllMocks();
+});
+
+it('shows local cycle availability and last exchange', async () => {
+  await i18n.changeLanguage('en');
+  const snapshot = {
+    status: 'loading',
+    reconciliation: null,
+    initialConflictCount: 0,
+    remaining: null,
+    nextAllowedAt: null,
+    retryAt: null,
+    lastExchangeAt: null
+  } as const;
+  const read = vi.mocked(useRosterSync);
+  try {
+    read.mockReturnValue(snapshot);
+    const view = render(<Settings />, { wrapper: TestWrapper });
+    expect(screen.getByTestId('roster-sync-status')).toHaveTextContent('Loading sync status');
+    expect(screen.getByTestId('roster-sync-status')).not.toHaveTextContent('cycles remaining');
+    const future = Date.now() + 600000;
+    read.mockReturnValue({
+      status: 'waiting',
+      reconciliation: 'complete',
+      initialConflictCount: 0,
+      remaining: 3,
+      nextAllowedAt: future,
+      retryAt: future + 600000,
+      lastExchangeAt: future - 1200000
+    });
+    view.rerender(<Settings />);
+    const status = screen.getByTestId('roster-sync-status');
+    expect(status).toHaveAttribute('role', 'status');
+    expect(status).toHaveTextContent('3 cycles remaining in this browser');
+    expect(status).toHaveTextContent('Next cycle available');
+    expect(status).toHaveTextContent('Retry scheduled');
+    expect(status).toHaveTextContent('Last confirmed exchange');
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it('offers local and server choices for each initial conflict', async () => {
+  await i18n.changeLanguage('en');
+  const scope = { accountId: 'a', generation: 1 };
+  const collection = {
+    id: 'c',
+    name: 'Local collection',
+    factionId: 'SM',
+    points: { current: 0 },
+    items: []
+  };
+  const session = vi.spyOn(personal, 'usePersonalSession').mockReturnValue({
+    status: 'ready',
+    scope,
+    error: null,
+    canEditDocuments: false
+  });
+  vi.mocked(useRosterSync).mockReturnValue({
+    status: 'conflict',
+    reconciliation: 'apply',
+    initialConflictCount: 1,
+    remaining: 4,
+    nextAllowedAt: null,
+    retryAt: null,
+    lastExchangeAt: null
+  });
+  const conflicts = vi.spyOn(offlineStorage, 'getInitialConflicts').mockResolvedValue([
+    {
+      scope,
+      key: { kind: 'collection', id: 'c' },
+      version: '1',
+      local: { kind: 'document', collection },
+      remote: { kind: 'marker', revision: 'server', updatedAt: null }
+    }
+  ]);
+  const choose = vi.spyOn(offlineStorage, 'chooseInitialVersion').mockImplementation(async () => {
+    conflicts.mockResolvedValue([]);
+    return 'saved';
+  });
+  try {
+    const view = render(<Settings />, { wrapper: TestWrapper });
+    const trigger = await screen.findByRole('button', { name: /Local collection/ });
+    fireEvent.click(trigger);
+    expect(await screen.findByRole('button', { name: 'Keep local version' })).toBeEnabled();
+    expect(screen.getAllByText('Modification date unknown')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /keep both/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep server version' }));
+    await waitFor(() =>
+      expect(choose).toHaveBeenCalledWith(expect.objectContaining({ version: '1' }), 'server')
+    );
+    expect(await screen.findByText(/Choice saved/)).toBeInTheDocument();
+    session.mockReturnValue({
+      status: 'ready',
+      scope: { accountId: 'b', generation: 3 },
+      error: null,
+      canEditDocuments: false
+    });
+    view.rerender(<Settings />);
+    expect(screen.queryByText(/Choice saved/)).toBeNull();
+  } finally {
+    vi.restoreAllMocks();
+  }
 });

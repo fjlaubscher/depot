@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { renderHook, render, screen, waitFor, act } from '@testing-library/react';
 import { useState } from 'react';
 import type { depot } from '@depot/core';
 import { FactionsProvider, useFactionsContext } from './context';
@@ -379,6 +379,16 @@ describe('FactionsProvider', () => {
       );
       expect(screen.getByTestId('datasheet-name')).toHaveTextContent('Test Datasheet');
     });
+  });
+
+  it('does not destroy personal data when clearing the public cache fails', async () => {
+    const { result } = renderHook(() => useFactionsContext(), { wrapper: FactionsProvider });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    mockOfflineStorage.clearFactionData.mockRejectedValueOnce(new Error('disk'));
+    await act(async () => {
+      await expect(result.current.clearOfflineData()).rejects.toThrow('disk');
+    });
+    expect(mockOfflineStorage.destroy).not.toHaveBeenCalled();
   });
 
   it('clears offline data and updates list', async () => {

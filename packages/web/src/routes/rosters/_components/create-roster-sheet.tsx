@@ -1,3 +1,5 @@
+import { usePersonalSession } from '@/contexts/personal/context';
+import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ParseKeys } from 'i18next';
@@ -39,6 +41,7 @@ type Errors = {
 const CreateRosterForm: React.FC<Omit<Props, 'open'>> = ({ onClose, prefill }) => {
   const { t } = useTranslation(['rosters', 'common']);
   const navigate = useNavigate();
+  const { scope } = usePersonalSession();
   const { createRoster } = useRoster();
   const {
     factionIndex: factions,
@@ -83,34 +86,45 @@ const CreateRosterForm: React.FC<Omit<Props, 'open'>> = ({ onClose, prefill }) =
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0 || !selectedFactionIndex) return;
 
-    let units = prefillUnits;
-    if (units.length > 0 && dataVersion) {
-      const rebound = await rebindRosterUnits(
-        units,
-        selectedFactionIndex.slug,
-        getDatasheet,
-        getFactionManifest
-      );
-      units = rebound.units;
-      const note = formatRebindSummaryMessage(rebound.summary);
-      if (note) {
-        showToast({ type: 'warning', title: t('notifications.unitsUpdated'), message: note });
-      }
-    }
+    try {
+      await runPersonalTask(scope!, async () => {
+        let units = prefillUnits;
+        if (units.length > 0 && dataVersion) {
+          const rebound = await rebindRosterUnits(
+            units,
+            selectedFactionIndex.slug,
+            getDatasheet,
+            getFactionManifest
+          );
+          units = rebound.units;
+          const note = formatRebindSummaryMessage(rebound.summary);
+          if (note) {
+            showToast({ type: 'warning', title: t('notifications.unitsUpdated'), message: note });
+          }
+        }
 
-    const newId = createRoster({
-      name: name.trim(),
-      factionId: selectedFactionIndex.id,
-      factionSlug: selectedFactionIndex.slug,
-      faction: selectedFactionIndex,
-      dataVersion: dataVersion ?? null,
-      maxPoints,
-      detachments: factionDetachments.filter((d) => detachmentSlugs.includes(d.slug)),
-      units,
-      collectionId: prefill?.collectionId ?? null
-    });
-    onClose();
-    navigate(`/rosters/${newId}/edit`);
+        const newId = createRoster({
+          name: name.trim(),
+          factionId: selectedFactionIndex.id,
+          factionSlug: selectedFactionIndex.slug,
+          faction: selectedFactionIndex,
+          dataVersion: dataVersion ?? null,
+          maxPoints,
+          detachments: factionDetachments.filter((d) => detachmentSlugs.includes(d.slug)),
+          units,
+          collectionId: prefill?.collectionId ?? null
+        });
+        onClose();
+        navigate(`/rosters/${newId}/edit`);
+      });
+    } catch (error) {
+      if (isCurrentPersonalScope(scope!))
+        showToast({
+          type: 'error',
+          title: t('notifications.saveFailed'),
+          message: t('notifications.saveError')
+        });
+    }
   };
 
   return (

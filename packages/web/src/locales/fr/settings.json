@@ -51,5 +51,77 @@
     "label": "Stockage utilisé",
     "used": "{{usage}} Mo utilisés",
     "quota": "{{usage}} Mo utilisés sur {{quota}} Mo disponibles"
+  },
+  "sync": {
+    "disconnectUnconfirmed": "Déconnexion terminée. Certaines modifications n’ont pas pu être confirmées sur le serveur.",
+    "title": "Synchronisation",
+    "local": "Vos données restent sur cet appareil. L’usage local reste disponible.",
+    "unconfigured": "La connexion au compte n’est pas configurée.",
+    "disabled": "La connexion au compte est désactivée.",
+    "connecting": "Connexion en cours…",
+    "google": "Confirmez la connexion avec Google si une confirmation vous est proposée.",
+    "connected": "Connecté.",
+    "required": "Connexion nécessaire.",
+    "error": "La connexion a échoué. Vous pouvez réessayer.",
+    "connect": "Se connecter",
+    "disable": "Désactiver",
+    "disconnect": "Se déconnecter",
+    "errors": {
+      "login": "Impossible de se connecter. Veuillez réessayer.",
+      "identity": "Votre identité n’a pas pu être vérifiée. Veuillez vous reconnecter.",
+      "storage": "Impossible d’enregistrer votre choix. Aucune connexion n’a été confirmée.",
+      "logout": "Déconnexion locale effectuée. La session du fournisseur peut rester ouverte.",
+      "account": "Déconnectez-vous avant d'utiliser un autre compte.",
+      "transition": "Impossible de terminer l'enregistrement local. Vérifiez les autres onglets, puis réessayez."
+    },
+    "saving": "Enregistrement local en cours",
+    "retry": "Réessayer",
+    "kept": "Les données restent sur cet appareil.",
+    "loadError": "Impossible d’ouvrir les données locales. Fermez les autres onglets Muster, puis réessayez."
+  },
+  "reconciliation": {
+    "editingTitle": "Modification suspendue",
+    "editingPaused": "Vous pouvez consulter et exporter vos listes et collections. La modification reprendra après la première synchronisation.",
+    "pending": "Les listes et collections attendent leur première synchronisation.",
+    "choices_one": "{{count}} version à choisir pour terminer la première synchronisation.",
+    "choices_other": "{{count}} versions à choisir pour terminer la première synchronisation.",
+    "roster": "Comparer la liste · {{name}}",
+    "collection": "Comparer la collection · {{name}}",
+    "keepServer": "Garder la version serveur",
+    "compare": "Choisir la version à garder",
+    "saved": "Choix enregistré. Il sera appliqué lors du prochain cycle disponible.",
+    "stale": "La comparaison a changé. Consultez les versions actualisées avant de choisir.",
+    "gone": "Cette comparaison ne nécessite plus de choix.",
+    "error": "Impossible de charger la comparaison ou d’enregistrer le choix.",
+    "local": {
+      "keep": "Garder ce document sur l’appareil et l’envoyer au serveur.",
+      "delete": "Garder la suppression locale et l’appliquer au serveur."
+    },
+    "server": {
+      "keep": "Utiliser le document du serveur sur cet appareil.",
+      "delete": "Appliquer la suppression du serveur à cet appareil."
+    }
+  },
+  "rosterSync": {
+    "status": {
+      "loading": "Chargement de l’état de synchronisation…",
+      "disabled": "Synchronisation désactivée",
+      "connection_required": "Connexion nécessaire",
+      "offline": "Hors ligne",
+      "waiting": "En attente",
+      "syncing": "Synchronisation en cours",
+      "error": "Échec de la synchronisation",
+      "conflict": "Conflits à résoudre",
+      "synced": "Synchronisé",
+      "idle": "Prêt à synchroniser"
+    },
+    "remaining_zero": "Aucun créneau restant dans ce navigateur",
+    "remaining_one": "{{count}} créneau restant dans ce navigateur",
+    "remaining_other": "{{count}} créneaux restants dans ce navigateur",
+    "next": "Prochain créneau le {{date}}",
+    "availableNow": "Un créneau est disponible maintenant",
+    "retry": "Reprise prévue le {{date}}",
+    "lastExchange": "Dernier échange confirmé le {{date}}",
+    "noExchange": "Aucun échange réussi"
   }
 }

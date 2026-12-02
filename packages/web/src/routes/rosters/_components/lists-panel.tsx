@@ -1,4 +1,7 @@
-import React, { useState, type ReactNode } from 'react';
+import { RosterSyncStatus } from '@/components/shared/roster-sync-status';
+import { DocumentEditingPaused, usePersonalSession } from '@/contexts/personal/context';
+import { runPersonalTask, isCurrentPersonalScope } from '@/data/personal-session';
+import React, { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 
@@ -19,6 +22,7 @@ import ImportButton from '@/components/shared/import-button';
 import LibraryCard from '@/components/shared/library-card';
 import { RosterEmptyState } from '@/components/shared/roster';
 import CreateRosterSheet from './create-roster-sheet';
+import { RosterConflictSheet } from './roster-conflict-sheet';
 
 type Slots = { toolbar: ReactNode; body: ReactNode };
 
@@ -27,8 +31,10 @@ interface Props {
 }
 
 const ListsPanel: React.FC<Props> = ({ children }) => {
+  const { scope, canEditDocuments } = usePersonalSession();
   const { t } = useTranslation('rosters');
-  const { rosters, loading, error, deleteRoster, duplicateRoster, refresh } = useRosters();
+  const { rosters, conflicts, loading, error, deleteRoster, duplicateRoster, refresh } =
+    useRosters();
   const { collections } = useCollections();
   const { showToast } = useToast();
   const { dataVersion, getDatasheet, getFactionManifest } = useFactionsContext();
@@ -37,41 +43,56 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
     dataVersion && rosters.some((roster) => roster.dataVersion !== dataVersion)
   );
 
+  const conflictTrigger = useRef<HTMLButtonElement | null>(null);
+  const closeConflict = () => {
+    setConflictId(null);
+    requestAnimationFrame(() => {
+      const trigger = conflictTrigger.current;
+      if (trigger?.isConnected) trigger.focus();
+      else
+        document.querySelector<HTMLButtonElement>('[data-testid="import-roster-button"]')?.focus();
+    });
+  };
+  const [conflictId, setConflictId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
   const handleDeleteRoster = async (rosterId: string) => {
     try {
       await deleteRoster(rosterId);
-      showToast({
-        type: 'success',
-        title: t('notifications.deleted'),
-        message: t('notifications.deletedMessage')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'success',
+          title: t('notifications.deleted'),
+          message: t('notifications.deletedMessage')
+        });
     } catch (error) {
       console.error('Failed to delete roster:', error);
-      showToast({
-        type: 'error',
-        title: t('notifications.deleteFailed'),
-        message: t('notifications.deleteError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.deleteFailed'),
+          message: t('notifications.deleteError')
+        });
     }
   };
 
   const handleDuplicateRoster = async (roster: depot.Roster) => {
     try {
       const duplicated = await duplicateRoster(roster, dataVersion ?? roster.dataVersion);
-      showToast({
-        type: 'success',
-        title: t('notifications.duplicated'),
-        message: t('notifications.duplicatedMessage', { name: duplicated.name })
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'success',
+          title: t('notifications.duplicated'),
+          message: t('notifications.duplicatedMessage', { name: duplicated.name })
+        });
     } catch (error) {
       console.error('Failed to duplicate roster:', error);
-      showToast({
-        type: 'error',
-        title: t('notifications.duplicateFailed'),
-        message: t('notifications.duplicateError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.duplicateFailed'),
+          message: t('notifications.duplicateError')
+        });
     }
   };
 
@@ -80,48 +101,53 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
     if (!file) return;
 
     try {
-      const parsed = await readJsonFile<unknown>(file);
-      if (!isExportedRoster(parsed) || parsed.version !== 1) {
-        showToast({
-          type: 'error',
-          title: t('notifications.importFailed'),
-          message: t('notifications.invalidImport')
-        });
-        return;
-      }
+      await runPersonalTask(scope!, async () => {
+        const parsed = await readJsonFile<unknown>(file);
+        if (!isExportedRoster(parsed) || parsed.version !== 1) {
+          isCurrentPersonalScope(scope!) &&
+            showToast({
+              type: 'error',
+              title: t('notifications.importFailed'),
+              message: t('notifications.invalidImport')
+            });
+          return;
+        }
 
-      let imported = remapRosterIds(parsed.roster);
-      let rebindNote: string | null = null;
-      if (dataVersion && imported.dataVersion !== dataVersion) {
-        const result = await refreshRosterDataWithReport({
-          roster: imported,
-          currentDataVersion: dataVersion,
-          getDatasheet,
-          getFactionManifest
-        });
-        imported = result.roster;
-        rebindNote = formatRebindSummaryMessage(result.summary);
-      }
-      await offlineStorage.saveRoster(imported);
-      await refresh();
-      showToast({
-        type: rebindNote ? 'warning' : 'success',
-        title: t('notifications.imported'),
-        message: [t('notifications.importedMessage', { name: imported.name }), rebindNote]
-          .filter(Boolean)
-          .join(' ')
+        let imported = remapRosterIds(parsed.roster);
+        let rebindNote: string | null = null;
+        if (dataVersion && imported.dataVersion !== dataVersion) {
+          const result = await refreshRosterDataWithReport({
+            roster: imported,
+            currentDataVersion: dataVersion,
+            getDatasheet,
+            getFactionManifest
+          });
+          imported = result.roster;
+          rebindNote = formatRebindSummaryMessage(result.summary);
+        }
+        await offlineStorage.saveRoster(imported, scope!);
+        await refresh();
+        isCurrentPersonalScope(scope!) &&
+          showToast({
+            type: rebindNote ? 'warning' : 'success',
+            title: t('notifications.imported'),
+            message: [t('notifications.importedMessage', { name: imported.name }), rebindNote]
+              .filter(Boolean)
+              .join(' ')
+          });
       });
     } catch (err) {
       console.error('Failed to import roster', err);
-      showToast({
-        type: 'error',
-        title: t('notifications.importFailed'),
-        message: t('notifications.importError')
-      });
+      isCurrentPersonalScope(scope!) &&
+        showToast({
+          type: 'error',
+          title: t('notifications.importFailed'),
+          message: t('notifications.importError')
+        });
     }
   };
 
-  const toolbar = (
+  const toolbar = canEditDocuments ? (
     <>
       <ImportButton
         onFilesSelected={handleImportRosterFiles}
@@ -133,10 +159,39 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
         {t('pages.new')}
       </Button>
     </>
-  );
+  ) : null;
 
   const body = (
     <div className="flex flex-col gap-4">
+      <RosterSyncStatus />
+      {!canEditDocuments && <DocumentEditingPaused />}
+      {canEditDocuments && conflicts.length > 0 ? (
+        <Alert
+          variant="warning"
+          title={t('pages.conflictsTitle')}
+          role="status"
+          data-testid="roster-conflicts-notice"
+        >
+          <div className="flex flex-col gap-2">
+            <p className="text-sm">{t('pages.conflictsMessage')}</p>
+            {conflicts.map(({ id, document }) => (
+              <Button
+                key={id}
+                variant="secondary"
+                className="h-auto min-h-11 whitespace-normal break-words py-2"
+                onClick={(event) => {
+                  conflictTrigger.current = event.currentTarget;
+                  setConflictId(id);
+                }}
+              >
+                {t('conflicts.examine')} :{' '}
+                {rosters.find((r) => r.id === id)?.name ??
+                  ('roster' in document ? document.roster.name : id)}
+              </Button>
+            ))}
+          </div>
+        </Alert>
+      ) : null}
       {hasStaleRosters ? (
         <Alert variant="info" title={t('pages.staleLists')} data-testid="stale-rosters-notice">
           <p className="text-sm">{t('pages.staleListsMessage')}</p>
@@ -152,11 +207,15 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
         <RosterEmptyState
           title={t('pages.empty')}
           dataTestId="empty-rosters"
-          action={{
-            label: t('pages.createAction'),
-            onClick: () => setCreateOpen(true),
-            icon: <Plus size={14} />
-          }}
+          action={
+            canEditDocuments
+              ? {
+                  label: t('pages.createAction'),
+                  onClick: () => setCreateOpen(true),
+                  icon: <Plus size={14} />
+                }
+              : undefined
+          }
         />
       ) : (
         <div
@@ -195,6 +254,7 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
                 viewPath={`/rosters/${roster.id}`}
                 editPath={`/rosters/${roster.id}/details`}
                 noun="roster"
+                readOnly={!canEditDocuments}
                 onDelete={() => handleDeleteRoster(roster.id)}
                 onDuplicate={() => handleDuplicateRoster(roster)}
                 data-testid="roster-card"
@@ -203,7 +263,11 @@ const ListsPanel: React.FC<Props> = ({ children }) => {
           })}
         </div>
       )}
-      <CreateRosterSheet open={createOpen} onClose={() => setCreateOpen(false)} />
+      <RosterConflictSheet id={canEditDocuments ? conflictId : null} onClose={closeConflict} />
+      <CreateRosterSheet
+        open={canEditDocuments && createOpen}
+        onClose={() => setCreateOpen(false)}
+      />
     </div>
   );
 

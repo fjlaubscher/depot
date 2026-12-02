@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { Ability, ModelCost, Roster, RosterUnit, Wargear } from '../types/depot.js';
+import type {
+  Ability,
+  ModelCost,
+  Roster,
+  RosterUnit,
+  StoredRoster,
+  Wargear
+} from '../types/depot.js';
 import {
   calculateTotalPoints,
   createRosterDuplicate,
+  copyStoredRosterForConflict,
   generateRosterShareText,
   getRosterSubtitle,
   remapRosterIds
@@ -166,6 +174,42 @@ describe('roster utils', () => {
     expect(without).not.toContain('Stealth Field');
     expect(without).toContain('[Amélioration]');
     expect(roster).toEqual(original);
+  });
+
+  it('copies stored conflict work without normalization', () => {
+    const roster: StoredRoster = createRoster({
+      collectionId: 'collection-1',
+      points: { current: 937, max: 2000 },
+      createdAt: '2020-01-01T00:00:00Z',
+      updatedAt: '2021-01-01T00:00:00Z'
+    });
+    roster.enhancements.push({ ...roster.enhancements[0], unitId: 'missing-unit' });
+    const original = structuredClone(roster);
+    const now = '2026-11-26T12:00:00Z';
+    const copy = copyStoredRosterForConflict(roster, 'Strike Force (conflit)', now);
+    expect(copy.id).not.toBe(roster.id);
+    expect(copy.units[0].id).not.toBe(roster.units[0].id);
+    expect(copy.warlordUnitId).toBe(copy.units[0].id);
+    expect(copy.enhancements.map((entry) => entry.unitId)).toEqual([
+      copy.units[0].id,
+      'missing-unit'
+    ]);
+    expect(copy).toEqual({
+      ...original,
+      id: copy.id,
+      name: 'Strike Force (conflit)',
+      units: [{ ...original.units[0], id: copy.units[0].id }],
+      enhancements: [
+        { ...original.enhancements[0], unitId: copy.units[0].id },
+        original.enhancements[1]
+      ],
+      warlordUnitId: copy.units[0].id,
+      createdAt: now,
+      updatedAt: now
+    });
+    expect(roster).toEqual(original);
+    roster.warlordUnitId = 'missing-warlord';
+    expect(copyStoredRosterForConflict(roster, 'Copy', now).warlordUnitId).toBe('missing-warlord');
   });
 
   it('uses a caller-provided duplicate name with remapped references', () => {

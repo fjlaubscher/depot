@@ -2,21 +2,26 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { depot } from '@depot/core';
 
+import { useRosterSync } from '@/hooks/use-roster-sync';
 import ListsPanel from './lists-panel';
 import i18n from '@/i18n';
 import { TestWrapper } from '@/test/test-utils';
 import { createMockRoster, createMockRosterUnit } from '@/test/mock-data';
 
+vi.mock('@/hooks/use-roster-sync', { spy: true });
 vi.mock('./create-roster-sheet', () => ({
   default: () => null
 }));
 
 const mockUseRosters = vi.hoisted(() => ({
   rosters: [] as depot.Roster[],
+  conflicts: [] as any[],
   loading: false,
   error: null as string | null,
   deleteRoster: vi.fn(),
   duplicateRoster: vi.fn(),
+  getConflict: vi.fn().mockResolvedValue(null),
+  resolveConflict: vi.fn(),
   refresh: vi.fn()
 }));
 vi.mock('@/hooks/use-rosters', () => ({
@@ -38,11 +43,26 @@ vi.mock('@/hooks/use-collections', () => ({
 describe('ListsPanel', () => {
   beforeEach(() => {
     mockUseRosters.rosters = [];
+    mockUseRosters.conflicts = [];
     mockUseRosters.loading = false;
     mockUseRosters.error = null;
     mockUseCollections.collections = [];
   });
 
+  it('signals conflicts in both languages even after local deletion', async () => {
+    mockUseRosters.conflicts = [{ id: 'deleted', document: {} }];
+    render(<ListsPanel />, { wrapper: TestWrapper });
+    expect(screen.getByTestId('roster-conflicts-notice')).toHaveTextContent(
+      'Some lists have changes that conflict with the server. Your local work is preserved.'
+    );
+    await act(() => i18n.changeLanguage('fr'));
+    expect(screen.getByTestId('roster-conflicts-notice')).toHaveTextContent(
+      'Certaines listes ont des modifications en conflit avec le serveur. Votre travail local est conservé.'
+    );
+    expect(screen.getByTestId('empty-rosters')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Examiner le conflit/ })).toBeInTheDocument();
+    await act(() => i18n.changeLanguage('en'));
+  });
   it('shows a rosters empty state', () => {
     render(
       <TestWrapper>
@@ -50,6 +70,7 @@ describe('ListsPanel', () => {
       </TestWrapper>
     );
 
+    expect(screen.queryByTestId('roster-conflicts-notice')).not.toBeInTheDocument();
     expect(screen.getByTestId('empty-rosters')).toHaveTextContent('No rosters yet');
     expect(screen.queryByText('No lists yet')).not.toBeInTheDocument();
   });
@@ -126,4 +147,28 @@ describe('ListsPanel', () => {
     expect(screen.getByText('Impossible de charger les listes')).toBeInTheDocument();
     expect(screen.queryByText('Internal database details')).not.toBeInTheDocument();
   });
+});
+
+it('keeps conflict actions available during a cycle', async () => {
+  await i18n.changeLanguage('en');
+  const read = vi.mocked(useRosterSync);
+  mockUseRosters.conflicts = [{ id: 'deleted', document: {} }];
+  try {
+    read.mockReturnValue({
+      status: 'syncing',
+      reconciliation: 'complete',
+      initialConflictCount: 0,
+      remaining: 4,
+      nextAllowedAt: null,
+      retryAt: null,
+      lastExchangeAt: null
+    });
+    render(<ListsPanel />, { wrapper: TestWrapper });
+    expect(screen.getByTestId('roster-sync-status')).toHaveTextContent(
+      'Synchronization in progress'
+    );
+    expect(screen.getByRole('button', { name: /examine.*deleted/i })).toBeEnabled();
+  } finally {
+    read.mockRestore();
+  }
 });

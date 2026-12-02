@@ -1,3 +1,6 @@
+import { RosterSyncStatus } from '@/components/shared/roster-sync-status';
+import { useEffect, useState } from 'react';
+import { usePersonalSession } from '@/contexts/personal/context';
 import type { depot } from '@depot/core';
 import { useTranslation } from 'react-i18next';
 
@@ -10,9 +13,13 @@ import AppVersion from '@/components/shared/app-version';
 import DataVersion from '@/components/shared/data-version';
 import SettingToggleItem from './_components/setting-toggle-item';
 import StorageUsage from './_components/storage-usage';
+import InitialConflicts from './_components/initial-conflicts';
 import ThemePicker from './_components/theme-picker';
+import GoogleSignIn from './_components/google-sign-in';
+import { authProvider } from '@/auth';
 
 // Hooks and Context
+import { useAuthContext } from '@/contexts/auth/context';
 import { useSettingsContext } from '@/contexts/settings/context';
 import { useFactionsContext } from '@/contexts/factions/context';
 import { useToast } from '@/contexts/toast/context';
@@ -21,6 +28,29 @@ import { shouldShowInstallAffordance } from '@/lib/pwa-install';
 
 const Settings = () => {
   const { t } = useTranslation(['settings', 'common']);
+  const auth = useAuthContext();
+  const personal = usePersonalSession();
+  const [busy, setBusy] = useState(false);
+  const [disconnectWarning, setDisconnectWarning] = useState(false);
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('depot-sync-disconnect-unconfirmed')) {
+        setDisconnectWarning(true);
+        sessionStorage.removeItem('depot-sync-disconnect-unconfirmed');
+      }
+    } catch {
+      /* The provider retains the warning in memory if storage is unavailable. */
+    }
+  }, []);
+  const saving = personal.status === 'pausing';
+  const command = async (action: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await action();
+    } finally {
+      setBusy(false);
+    }
+  };
   const { showToast } = useToast();
   const { settings, updateSettings } = useSettingsContext();
   const { offlineFactions, clearOfflineData, loading } = useFactionsContext();
@@ -144,6 +174,70 @@ const Settings = () => {
             enabled={settings.showFluff ?? true}
             onChange={(value) => handleSettingsChange('showFluff', value)}
           />
+        </section>
+
+        <section className="flex flex-col gap-2" aria-label={t('sync.title')}>
+          <SectionHeader title={t('sync.title')} />
+          <div className="surface-card flex flex-col gap-2 p-4">
+            <p role="status" data-testid="sync-status" className="text-sm text-body">
+              {saving ? t('sync.saving') : t(`sync.${auth.status}`)}
+            </p>
+            <p className="text-sm text-subtle">{t('sync.local')}</p>
+            <RosterSyncStatus showAvailability />
+            <InitialConflicts key={personal.scope?.generation} scope={personal.scope} />
+            {auth.status === 'disabled' && !personal.scope?.accountId && (
+              <p className="text-sm text-subtle">{t('sync.kept')}</p>
+            )}
+            {authProvider === 'google' && auth.status === 'connecting' && (
+              <>
+                <p className="text-sm text-body">{t('sync.google')}</p>
+                <GoogleSignIn />
+              </>
+            )}
+            {(disconnectWarning || auth.disconnectUnconfirmed) && (
+              <p role="alert" className="text-sm text-body">
+                {t('sync.disconnectUnconfirmed')}
+              </p>
+            )}
+            {auth.error && (
+              <p role="alert" className="text-sm text-body">
+                {t(`sync.errors.${auth.error}`)}
+              </p>
+            )}
+            {(auth.status !== 'unconfigured' || personal.scope?.accountId) && (
+              <div className="flex flex-wrap gap-2">
+                {auth.status !== 'connected' && auth.status !== 'unconfigured' && (
+                  <Button
+                    size="sm"
+                    disabled={busy || saving || auth.status === 'connecting'}
+                    onClick={() => void command(auth.connect)}
+                  >
+                    {t('sync.connect')}
+                  </Button>
+                )}
+                {(auth.enabled || auth.status === 'connecting') && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy || saving}
+                    onClick={() => void command(auth.disable)}
+                  >
+                    {t('sync.disable')}
+                  </Button>
+                )}
+                {(auth.enabled || auth.status === 'connecting' || personal.scope?.accountId) && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy || saving}
+                    onClick={() => void command(auth.disconnect)}
+                  >
+                    {t('sync.disconnect')}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
         </section>
 
         <section className="flex flex-col gap-2">

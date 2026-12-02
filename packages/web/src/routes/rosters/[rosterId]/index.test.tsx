@@ -13,9 +13,11 @@ vi.mock('@/components/layout', () => ({
   default: ({
     children,
     heading,
-    actions
+    actions,
+    footer
   }: {
     children: ReactNode;
+    footer?: ReactNode;
     heading?: { title: string; subtitle?: string; meta?: ReactNode };
     actions?: Action[];
   }) => (
@@ -28,6 +30,7 @@ vi.mock('@/components/layout', () => ({
         </button>
       ))}
       {children}
+      {footer}
     </div>
   )
 }));
@@ -158,4 +161,15 @@ describe('RosterPage', () => {
 
     expect(screen.queryByTestId('roster-collection-link')).not.toBeInTheDocument();
   });
+});
+
+vi.mock('@/contexts/auth/context', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/contexts/auth/context')>()),
+  useAuthContext: () => ({ enabled: true, status: 'connected' })
+}));
+
+it('has no manual remote backup control', () => {
+  render(<RosterPage />, { wrapper: TestWrapper });
+  expect(screen.queryByTestId('backup-roster-button')).not.toBeInTheDocument();
+  expect(screen.getByTestId('export-button')).toBeEnabled();
 });

@@ -1,4 +1,4 @@
-import type { DetachmentRef, Roster } from '../types/depot.js';
+import type { DetachmentRef, Roster, StoredRoster } from '../types/depot.js';
 import { toTitleCase } from './datasheets.js';
 
 /** Selected detachments, falling back to the legacy single `detachment` field. */
@@ -45,6 +45,24 @@ export const createRosterDuplicate = (
   copy.name = options.name ?? `${roster.name} (Copy)`;
   copy.dataVersion = options.dataVersion ?? roster.dataVersion ?? null;
   copy.points.current = calculateTotalPoints(copy);
+  return copy;
+};
+
+export const copyStoredRosterForConflict = (
+  roster: StoredRoster,
+  name: string,
+  nowIso: string
+): StoredRoster => {
+  const copy = structuredClone(roster);
+  const unitIds = new Map(copy.units.map((unit) => [unit.id, crypto.randomUUID()]));
+  copy.id = crypto.randomUUID();
+  copy.name = name;
+  for (const unit of copy.units) unit.id = unitIds.get(unit.id)!;
+  for (const entry of copy.enhancements) entry.unitId = unitIds.get(entry.unitId) ?? entry.unitId;
+  if (copy.warlordUnitId)
+    copy.warlordUnitId = unitIds.get(copy.warlordUnitId) ?? copy.warlordUnitId;
+  copy.createdAt = nowIso;
+  copy.updatedAt = nowIso;
   return copy;
 };
 

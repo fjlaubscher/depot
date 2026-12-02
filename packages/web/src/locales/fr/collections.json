@@ -1,4 +1,12 @@
 {
+  "conflicts": {
+    "message": "Des modifications de collections sont en conflit avec le serveur. Votre travail local est conservé.",
+    "units": "Unités",
+    "deleted": "Collection supprimée",
+    "serverConsequence": "La version reçue remplace la collection originale. Si elle a été supprimée sur le serveur, elle sera retirée sur cet appareil.",
+    "localConsequence": "Garder cette collection et la mettre en file avec la version du serveur affichée comme condition.",
+    "deleteConsequence": "Garder la suppression locale et mettre en file la suppression de la version du serveur reçue."
+  },
   "states": {
     "sprue": "Sur grappe",
     "built": "Assemblé",
@@ -70,6 +78,7 @@
     "add": "Ajouter"
   },
   "notifications": {
+    "saveError": "Impossible d’enregistrer la modification. Rouvrez la collection pour charger sa version actuelle.",
     "deleted": "Collection supprimée",
     "deletedMessage": "La collection a été supprimée.",
     "deleteFailed": "Échec de la suppression",

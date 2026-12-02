@@ -1,6 +1,8 @@
 import type { depot } from '@depot/core';
 
 export const DEFAULT_SETTINGS: Required<depot.Settings> = {
+  syncEnabled: false,
+  syncProvider: 'keycloak',
   showForgeWorld: false,
   showLegends: false,
   showUnaligned: false,

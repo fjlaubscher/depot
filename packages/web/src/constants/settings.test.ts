@@ -33,3 +33,14 @@ describe('mergeSettingsWithDefaults', () => {
     }
   );
 });
+
+it('defaults sync off and preserves an explicit activation', () => {
+  expect(mergeSettingsWithDefaults({ theme: 'dark' }).syncEnabled).toBe(false);
+  expect(mergeSettingsWithDefaults({ syncEnabled: true }).syncEnabled).toBe(true);
+});
+it('attributes legacy activation to Keycloak without changing explicit providers', () => {
+  expect(mergeSettingsWithDefaults({ syncEnabled: true }).syncProvider).toBe('keycloak');
+  expect(
+    mergeSettingsWithDefaults({ syncEnabled: true, syncProvider: 'google' }).syncProvider
+  ).toBe('google');
+});

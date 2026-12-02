@@ -19,6 +19,7 @@ interface LibraryCardProps {
   editPath: string;
   /** "roster" | "collection" — used for aria labels, confirm copy and test ids. */
   noun: string;
+  readOnly?: boolean;
   onDelete: () => Promise<void>;
   onDuplicate: () => Promise<void>;
   'data-testid'?: string;
@@ -34,6 +35,7 @@ const LibraryCard: React.FC<LibraryCardProps> = ({
   viewPath,
   editPath,
   noun,
+  readOnly = false,
   onDelete,
   onDuplicate,
   'data-testid': testId
@@ -110,7 +112,7 @@ const LibraryCard: React.FC<LibraryCardProps> = ({
               },
               ariaLabel: t('actions.duplicateItem', { item }),
               variant: 'secondary',
-              disabled: isDuplicating,
+              disabled: readOnly || isDuplicating,
               'data-testid': `duplicate-${noun}-button`
             },
             {
@@ -123,7 +125,8 @@ const LibraryCard: React.FC<LibraryCardProps> = ({
                 noun === 'roster'
                   ? t('actions.editRosterDetails')
                   : t('actions.editItem', { item }),
-              variant: 'primary'
+              variant: 'primary',
+              disabled: readOnly
             },
             {
               icon: <Trash2 size={16} />,
@@ -133,7 +136,7 @@ const LibraryCard: React.FC<LibraryCardProps> = ({
               },
               ariaLabel: t('actions.deleteItem', { item }),
               variant: 'danger',
-              disabled: isDeleting,
+              disabled: readOnly || isDeleting,
               'data-testid': `delete-${noun}-button`
             }
           ]}
